@@ -7,7 +7,7 @@
 # the digests.
 
 # --- the frontend ---------------------------------------------------------
-FROM node:26-alpine@sha256:c6ad9e9c1d80f6eb607c26b4b0a132ff7a2344fad1c78ea3baa2a7d4c8de6d94 AS frontend
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS frontend
 WORKDIR /src
 # --ignore-scripts: no install script of any dependency runs during the build.
 COPY frontend-src/package.json frontend-src/package-lock.json ./
@@ -21,7 +21,7 @@ ENV VITE_API_BASE=/api
 RUN npm run build
 
 # --- the API's dependencies ----------------------------------------------
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 AS build
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
 
 WORKDIR /app
 
@@ -47,7 +47,7 @@ COPY kishin_trails/ ./kishin_trails/
 RUN poetry install --only main --no-interaction --no-ansi
 
 # --- what runs --------------------------------------------------------------
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 LABEL org.opencontainers.image.title="Kishin Trails" \
       org.opencontainers.image.source="https://github.com/KishinTrails/kishin-api" \
