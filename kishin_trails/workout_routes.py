@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from kishin_trails import health
 from kishin_trails.dependencies import requireLogin
@@ -40,6 +40,7 @@ from kishin_trails.schemas import (
     WorkoutOut,
     WorkoutSetOut,
     WorkoutSummaryOut,
+    WorkoutTotalOut,
 )
 from kishin_trails.training import Training, TrainingCompletion
 from kishin_trails.training_types import HalfType, TrainingType
@@ -50,9 +51,11 @@ from kishin_trails.workout import (
     Workout,
     WorkoutExercise,
     WorkoutSet,
+    oneRepMax,
     raiseTargets,
     setVolume,
     startWorkout,
+    totalWeight,
     weightProblem,
 )
 from kishin_trails.workout_types import LoadType
@@ -120,6 +123,7 @@ def _summary(workout: Workout) -> WorkoutSummaryOut:
         finished_at=workout.finished_at,
         sets_done=sum(1 for load, workoutSet in sets if _isDone(load, workoutSet)),
         set_count=len(sets),
+        total_weight_kg=totalWeight(workout),
     )
 
 
@@ -221,10 +225,9 @@ def getExerciseHistory(exercise_id: int, session: DbSession) -> ExerciseHistoryO
         done = [workoutSet for workoutSet in item.sets if _isDone(exercise.load, workoutSet)]
         if not done:
             continue
-        volumes = [
-            setVolume(exercise.load, workoutSet.amount, workoutSet.weight_kg, item.workout.body_weight_kg)
-            for workoutSet in done
-        ]
+        bodyWeight = item.workout.body_weight_kg
+        volumes = [setVolume(exercise, workoutSet.amount, workoutSet.weight_kg, bodyWeight) for workoutSet in done]
+        maxima = [oneRepMax(exercise, workoutSet.amount, workoutSet.weight_kg, bodyWeight) for workoutSet in done]
         known = [volume for volume in volumes if volume is not None]
         weights = [workoutSet.weight_kg for workoutSet in done if workoutSet.weight_kg is not None and workoutSet.amount]
         sessions.append(
@@ -232,6 +235,7 @@ def getExerciseHistory(exercise_id: int, session: DbSession) -> ExerciseHistoryO
                 workout_id=item.workout_id,
                 started_at=item.workout.started_at,
                 volume=sum(known) if len(known) == len(done) else None,
+                one_rep_max_kg=max((value for value in maxima if value is not None), default=None),
                 best_weight_kg=max(weights, default=None),
                 note=item.note,
                 sets=[SetResultOut.model_validate(workoutSet) for workoutSet in item.sets],
@@ -310,6 +314,22 @@ def postWorkout(body: StartWorkoutIn, session: DbSession, conn: OptionalHealth) 
     session.add(workout)
     session.commit()
     return _workoutOut(session, workout)
+
+
+@router.get("/totals", summary="Weight lifted per workout", response_model=list[WorkoutTotalOut])
+def getTotals(session: DbSession) -> list[WorkoutTotalOut]:
+    """Every finished workout, oldest first."""
+    exercises = selectinload(Workout.exercises)
+    workouts = session.scalars(
+        select(Workout)
+        .where(Workout.finished_at.is_not(None))
+        .order_by(Workout.started_at, Workout.id)
+        .options(exercises.selectinload(WorkoutExercise.sets), exercises.selectinload(WorkoutExercise.exercise))
+    )
+    return [
+        WorkoutTotalOut(workout_id=workout.id, started_at=workout.started_at, total_weight_kg=totalWeight(workout))
+        for workout in workouts
+    ]
 
 
 @router.get("/{workout_id}", summary="One workout", response_model=WorkoutOut)

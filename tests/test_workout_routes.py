@@ -82,7 +82,7 @@ async def _planTraining(client: AsyncClient, position: int) -> dict:
 
 
 async def test_login_required(client: AsyncClient):
-    for path in ("", "/routines", "/exercises", "/1"):
+    for path in ("", "/routines", "/exercises", "/totals", "/1"):
         assert (await client.get(f"/api/workout{path}")).status_code == 401
 
 
@@ -207,6 +207,36 @@ async def test_list_delete_and_history(authenticated_client: AsyncClient, health
     assert (await authenticated_client.get(f"/api/workout/{first['workout']['id']}")).status_code == 404
     assert len((await authenticated_client.get(path)).json()["sessions"]) == 1
     assert (await authenticated_client.get("/api/workout/exercises/999/history")).status_code == 404
+
+
+async def test_total_weight_and_one_rep_max(authenticated_client: AsyncClient, health_engine, routines):
+    workout = await _start(authenticated_client, routines[0])
+    assert workout["total_weight_kg"] == 0
+    press, row, pullUp, plank = [item["sets"] for item in workout["exercises"]]
+    await _enter(authenticated_client, press[0], amount=10, weight_kg=20)  # a pair of dumbbells: 400
+    await _enter(authenticated_client, press[1], amount=8)  # no weight entered: 0
+    await _enter(authenticated_client, row[0], amount=10, weight_kg=15)  # 150
+    await _enter(authenticated_client, row[1], amount=8, weight_kg=15)  # 120
+    await _enter(authenticated_client, pullUp[0], amount=6, weight_kg=-20)  # 6 × (70 − 20) = 300
+    await _enter(authenticated_client, plank[0], amount=60)  # timed: 0
+    assert (await authenticated_client.get("/api/workout/totals")).json() == []
+    await _finish(authenticated_client, workout["id"])
+    await _doLegs(authenticated_client, routines[1], 10, 40)
+
+    totals = (await authenticated_client.get("/api/workout/totals")).json()
+    assert [item["total_weight_kg"] for item in totals] == [970, 400]
+    assert totals[0]["workout_id"] == workout["id"]
+    listed = (await authenticated_client.get("/api/workout")).json()
+    assert [item["total_weight_kg"] for item in listed] == [400, 970]
+
+    ids = {item["name"]: item["id"] for item in (await authenticated_client.get("/api/workout/exercises")).json()}
+    found = {}
+    for name, exerciseId in ids.items():
+        history = (await authenticated_client.get(f"/api/workout/exercises/{exerciseId}/history")).json()
+        found[name] = (history["sessions"][0]["volume"], history["sessions"][0]["one_rep_max_kg"])
+    assert found["Example Press"] == (400, pytest.approx(20 * (1 + 10 / 30)))
+    assert found["Example Pull-up"] == (300, pytest.approx(60))
+    assert found["Example Plank"] == (60, None)
 
 
 async def test_leg_day_workout_completes_the_week(authenticated_client: AsyncClient, routines, plan):

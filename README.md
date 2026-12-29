@@ -49,7 +49,7 @@ Every API route is under `/api`. Every other path is a page of the web app when
 | `/api/noise` | Perlin noise values of a set of S2 cells |
 | `/api/athlete` | Activities, daily totals, one activity with its track and records, body measurements |
 | `/api/plan` | The active plan's progression; candidate runs and completion of a training, or of one half of a cross-training |
-| `/api/workout` | Routines and their targets, workouts and the numbers of each set, the history of an exercise |
+| `/api/workout` | Routines and their targets, workouts and the numbers of each set, the weight lifted per workout, the history of an exercise |
 | `/withings` | A static page showing the code of Withings' OAuth redirect (health-sync's first sync) |
 
 Every `/api` route except `/api/` and `/api/auth/login` needs `Authorization: Bearer <token>`.

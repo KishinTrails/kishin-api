@@ -14,6 +14,7 @@ from kishin_trails.workout import (
     RoutineExercise,
     RoutineSet,
     Workout,
+    oneRepMax,
     raiseTargets,
     setVolume,
     startWorkout,
@@ -116,11 +117,37 @@ def test_a_target_raised_meanwhile_is_not_lowered(db_session):
     assert _target(routine) == (10, 30)
 
 
-def test_volume_of_missing_numbers():
-    assert setVolume(LoadType.WEIGHTED, None, 20, 70) is None
-    assert setVolume(LoadType.WEIGHTED, 10, None, 70) is None
-    assert setVolume(LoadType.ASSISTED, 10, -20, None) is None
-    assert setVolume(LoadType.ASSISTED, 10, -20, 70) == 500
+def _exercise(load: LoadType, measure=MeasureType.REPS, perDumbbell: bool = False) -> Exercise:
+    return Exercise(name="Example", measure=measure, load=load, per_dumbbell=perDumbbell, one_sided=False)
+
+
+def test_volume_of_a_set():
+    weighted, assisted = _exercise(LoadType.WEIGHTED), _exercise(LoadType.ASSISTED)
+    assert setVolume(weighted, None, 20, 70) is None
+    assert setVolume(weighted, 10, None, 70) is None
+    assert setVolume(weighted, 10, 20, None) == 200
+    assert setVolume(_exercise(LoadType.WEIGHTED, perDumbbell=True), 10, 20, None) == 400
+    assert setVolume(assisted, 10, -20, None) is None
+    assert setVolume(assisted, 10, -20, 70) == 500
+
+
+def test_one_rep_max():
+    weighted = _exercise(LoadType.WEIGHTED)
+    assert oneRepMax(weighted, 1, 100, None) == 100
+    assert oneRepMax(weighted, 6, 100, None) == pytest.approx(120)
+    assert oneRepMax(weighted, 12, 100, None) == pytest.approx(140)
+    assert oneRepMax(_exercise(LoadType.WEIGHTED, perDumbbell=True), 6, 20, None) == pytest.approx(24)
+    assert oneRepMax(_exercise(LoadType.ASSISTED), 6, -20, 70) == pytest.approx(60)
+
+
+def test_no_one_rep_max():
+    weighted = _exercise(LoadType.WEIGHTED)
+    for amount in (None, 0, 13):
+        assert oneRepMax(weighted, amount, 100, None) is None
+    assert oneRepMax(weighted, 5, None, None) is None
+    assert oneRepMax(_exercise(LoadType.ASSISTED), 5, -20, None) is None
+    assert oneRepMax(_exercise(LoadType.BODYWEIGHT), 5, None, 70) is None
+    assert oneRepMax(_exercise(LoadType.WEIGHTED, MeasureType.SECONDS), 5, 20, None) is None
 
 
 def test_weight_problem():

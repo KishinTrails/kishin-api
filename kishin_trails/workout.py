@@ -41,6 +41,9 @@ MAX_NOTE_LENGTH = 200
 #: Two volumes closer than this are equal: 0.1 kg steps are not exact in binary.
 VOLUME_TOLERANCE = 1e-6
 
+#: Most repetitions of a set from which a one-repetition maximum is estimated.
+MAX_ONE_REP_AMOUNT = 12
+
 
 class Exercise(Base):
     """One movement, shared by the routines and workouts that use it.
@@ -273,11 +276,22 @@ def weightProblem(load: LoadType, weightKg: float | None) -> str | None:
     return None
 
 
-def setVolume(load: LoadType, amount: int | None, weightKg: float | None, bodyWeightKg: float | None) -> float | None:
+def _loadKg(exercise: Exercise, weightKg: float | None, bodyWeightKg: float | None) -> float | None:
+    """The weight entered, or body weight minus the assistance. None when a number is missing or it has no weight."""
+    if exercise.load is LoadType.BODYWEIGHT or weightKg is None:
+        return None
+    if exercise.load is LoadType.WEIGHTED:
+        return weightKg
+    return None if bodyWeightKg is None else bodyWeightKg + weightKg
+
+
+def setVolume(
+    exercise: Exercise, amount: int | None, weightKg: float | None, bodyWeightKg: float | None
+) -> float | None:
     """What a set is compared by.
 
     - BODYWEIGHT: the repetitions or seconds.
-    - WEIGHTED: repetitions or seconds, times the weight as entered.
+    - WEIGHTED: repetitions or seconds, times the weight; twice the weight entered for a pair of dumbbells.
     - ASSISTED: repetitions or seconds, times body weight minus the assistance.
 
     Returns:
@@ -285,15 +299,45 @@ def setVolume(load: LoadType, amount: int | None, weightKg: float | None, bodyWe
     """
     if amount is None:
         return None
-    if load is LoadType.BODYWEIGHT:
+    if exercise.load is LoadType.BODYWEIGHT:
         return float(amount)
-    if weightKg is None:
+    loadKg = _loadKg(exercise, weightKg, bodyWeightKg)
+    if loadKg is None:
         return None
-    if load is LoadType.WEIGHTED:
-        return amount * weightKg
-    if bodyWeightKg is None:
+    return amount * loadKg * (2 if exercise.per_dumbbell else 1)
+
+
+def oneRepMax(
+    exercise: Exercise, amount: int | None, weightKg: float | None, bodyWeightKg: float | None
+) -> float | None:
+    """The estimated weight the player could lift once: Epley's formula, weight × (1 + repetitions / 30).
+
+    One repetition gives its own weight. The result is that of one dumbbell for
+    a pair, and includes the body weight for an assisted exercise.
+
+    Returns:
+        The estimate in kg, or None for a set without weight, a timed set, a set
+        with a number missing, or one of more than MAX_ONE_REP_AMOUNT repetitions.
+    """
+    loadKg = _loadKg(exercise, weightKg, bodyWeightKg)
+    if exercise.measure is not MeasureType.REPS or loadKg is None or amount is None:
         return None
-    return amount * (bodyWeightKg + weightKg)
+    if not 1 <= amount <= MAX_ONE_REP_AMOUNT:
+        return None
+    return loadKg if amount == 1 else loadKg * (1 + amount / 30)
+
+
+def totalWeight(workout: Workout) -> float:
+    """The kilograms lifted in a workout: repetitions × weight, added over its sets.
+
+    Timed and bodyweight exercises, and sets with a number missing, add nothing.
+    """
+    return sum(
+        setVolume(item.exercise, workoutSet.amount, workoutSet.weight_kg, workout.body_weight_kg) or 0
+        for item in workout.exercises
+        if item.exercise.measure is MeasureType.REPS and item.exercise.load is not LoadType.BODYWEIGHT
+        for workoutSet in item.sets
+    )
 
 
 def startWorkout(routine: Routine, startedAt: datetime, bodyWeightKg: float | None, trainingId: int | None) -> Workout:
@@ -340,7 +384,6 @@ def raiseTargets(workout: Workout, routine: Routine) -> int:
     targets = {target.id: target for item in routine.exercises for target in item.sets}
     raised = 0
     for item in workout.exercises:
-        load = item.exercise.load
         done: dict[int, list[WorkoutSet]] = {}
         for workoutSet in item.sets:
             if workoutSet.routine_set_id is not None:
@@ -350,9 +393,11 @@ def raiseTargets(workout: Workout, routine: Routine) -> int:
             target = targets.get(routineSetId)
             if target is None:
                 continue
-            volumes = [setVolume(load, side.amount, side.weight_kg, workout.body_weight_kg) for side in sides]
+            volumes = [setVolume(item.exercise, side.amount, side.weight_kg, workout.body_weight_kg) for side in sides]
             known = [(volume, side) for volume, side in zip(volumes, sides) if volume is not None]
-            current = setVolume(load, target.target_amount, target.target_weight_kg, workout.body_weight_kg)
+            current = setVolume(
+                item.exercise, target.target_amount, target.target_weight_kg, workout.body_weight_kg
+            )
             if len(known) != len(sides) or current is None:
                 continue
             volume, weakest = min(known, key=lambda pair: pair[0])

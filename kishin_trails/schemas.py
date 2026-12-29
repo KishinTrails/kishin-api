@@ -568,8 +568,19 @@ class WorkoutExerciseOut(BaseModel):
     last_sets: List[SetResultOut]
 
 
+class WorkoutTotalOut(BaseModel):
+    """The kilograms lifted in one finished workout: repetitions × weight, added over its sets. Times are UTC."""
+
+    workout_id: int
+    started_at: datetime.datetime
+    total_weight_kg: float
+
+
 class WorkoutSummaryOut(BaseModel):
-    """One workout in a list; ``sets_done`` counts the sets with every number entered. Times are UTC."""
+    """One workout in a list; ``sets_done`` counts the sets with every number entered. Times are UTC.
+
+    ``total_weight_kg`` is repetitions × weight, added over the sets.
+    """
 
     id: int
     routine_name: str
@@ -578,6 +589,7 @@ class WorkoutSummaryOut(BaseModel):
     finished_at: datetime.datetime | None
     sets_done: int
     set_count: int
+    total_weight_kg: float
 
 
 class WorkoutOut(WorkoutSummaryOut):
@@ -601,12 +613,16 @@ class ExerciseSessionOut(BaseModel):
     ``volume`` is the sum over its sets of repetitions or seconds times weight
     (body weight minus assistance for an assisted exercise), or of the
     repetitions or seconds alone for a bodyweight exercise. It is None when the
-    body weight of an assisted exercise is not known.
+    body weight of an assisted exercise is not known. The weight of a pair of
+    dumbbells is counted twice in it. ``one_rep_max_kg`` is the best estimate
+    over the sets of 1 to 12 repetitions, for one dumbbell of a pair, and
+    includes the body weight for an assisted exercise.
     """
 
     workout_id: int
     started_at: datetime.datetime
     volume: float | None
+    one_rep_max_kg: float | None
     best_weight_kg: float | None
     note: str | None
     sets: List[SetResultOut]
