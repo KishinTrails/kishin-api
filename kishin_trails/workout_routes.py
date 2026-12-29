@@ -3,7 +3,7 @@ Workout router: routines, workouts and the history of an exercise.
 
 Routines are imported from a local file with ``kishin routine import``; the
 routes only edit their targets. A workout is started from a routine, its numbers
-are saved one by one, and finishing it raises the routine's targets and
+are saved one by one, sets can be skipped or added, and finishing it raises the routine's targets and
 completes the plan training it is linked to: leg day, or the upper-body half of
 a cross-training. At most one workout is open at a time.
 """
@@ -24,6 +24,7 @@ from kishin_trails import health
 from kishin_trails.dependencies import requireLogin
 from kishin_trails.plan import DbSession, OptionalHealth, activePlan, completeHalf, halfDone, utcNow
 from kishin_trails.schemas import (
+    AddSetIn,
     ExerciseHistoryOut,
     ExerciseOut,
     ExerciseSessionOut,
@@ -51,6 +52,7 @@ from kishin_trails.workout import (
     Workout,
     WorkoutExercise,
     WorkoutSet,
+    addSet,
     oneRepMax,
     raiseTargets,
     setVolume,
@@ -61,6 +63,9 @@ from kishin_trails.workout import (
 from kishin_trails.workout_types import LoadType
 
 logger = logging.getLogger(__name__)
+
+#: Most sets of one exercise in a workout to which another can be added.
+MAX_SETS = 20
 
 router = APIRouter(prefix="/workout", tags=["workout"], dependencies=[Depends(requireLogin)])
 
@@ -122,7 +127,8 @@ def _summary(workout: Workout) -> WorkoutSummaryOut:
         started_at=workout.started_at,
         finished_at=workout.finished_at,
         sets_done=sum(1 for load, workoutSet in sets if _isDone(load, workoutSet)),
-        set_count=len(sets),
+        set_count=sum(1 for _, workoutSet in sets if not workoutSet.skipped),
+        sets_skipped=sum(1 for _, workoutSet in sets if workoutSet.skipped),
         total_weight_kg=totalWeight(workout),
     )
 
@@ -259,8 +265,28 @@ def saveSet(set_id: int, body: SaveSetIn, session: DbSession) -> WorkoutSet:
         if problem is not None:
             raise _unprocessable(problem)
         workoutSet.weight_kg = body.weight_kg
+    if body.skipped is not None:
+        workoutSet.setSkipped(body.skipped)
+    elif body.amount is not None or body.weight_kg is not None:
+        workoutSet.setSkipped(False)
     session.commit()
     return workoutSet
+
+
+@router.post(
+    "/sets", summary="Add a set to an exercise", response_model=list[WorkoutSetOut], status_code=status.HTTP_201_CREATED
+)
+def postSet(body: AddSetIn, session: DbSession) -> list[WorkoutSet]:
+    """Adds a set with the target of the last one, to this workout only. A one-sided exercise gets one per side."""
+    item = session.get(WorkoutExercise, body.workout_exercise_id)
+    if item is None:
+        raise _notFound("Exercise")
+    _checkOpen(item.workout)
+    if item.sets[-1].set_number >= MAX_SETS:
+        raise _unprocessable(f"An exercise has at most {MAX_SETS} sets.")
+    added = addSet(item)
+    session.commit()
+    return added
 
 
 @router.patch(

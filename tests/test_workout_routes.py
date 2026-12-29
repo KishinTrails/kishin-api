@@ -16,7 +16,7 @@ from httpx import AsyncClient
 from kishin_trails.plan_file import buildPlan
 from kishin_trails.routine_file import parseRoutine, storeRoutine
 from kishin_trails.training import ActivePlan, Plan, TrainingCompletion
-from kishin_trails.workout import Workout
+from kishin_trails.workout import SkippedSet, Workout
 
 from healthdata import NOW
 from plandata import examplePlan
@@ -207,6 +207,85 @@ async def test_list_delete_and_history(authenticated_client: AsyncClient, health
     assert (await authenticated_client.get(f"/api/workout/{first['workout']['id']}")).status_code == 404
     assert len((await authenticated_client.get(path)).json()["sessions"]) == 1
     assert (await authenticated_client.get("/api/workout/exercises/999/history")).status_code == 404
+
+
+async def test_skip_a_set_and_undo(authenticated_client: AsyncClient, db_session, routines):
+    workout = await _start(authenticated_client, routines[0])
+    first, second = workout["exercises"][0]["sets"]
+    path = f"/api/workout/{workout['id']}"
+    await _enter(authenticated_client, first, amount=10, weight_kg=20)
+    await _enter(authenticated_client, second, weight_kg=25)
+    for _ in range(2):
+        await _enter(authenticated_client, second, skipped=True)
+    read = (await authenticated_client.get(path)).json()
+    assert (read["sets_done"], read["set_count"], read["sets_skipped"]) == (1, 5, 1)
+    stored = read["exercises"][0]["sets"][1]
+    assert (stored["skipped"], stored["amount"], stored["weight_kg"]) == (True, None, None)
+
+    await _enter(authenticated_client, second, skipped=False)
+    assert (await authenticated_client.get(path)).json()["sets_skipped"] == 0
+    await _enter(authenticated_client, second, skipped=True)
+    await _enter(authenticated_client, second, amount=8)
+    assert (await authenticated_client.get(path)).json()["exercises"][0]["sets"][1]["skipped"] is False
+
+    response = await authenticated_client.patch(f"/api/workout/sets/{second['id']}", json={"skipped": True, "amount": 8})
+    assert response.status_code == 422
+    await _enter(authenticated_client, second, skipped=True)
+    assert (await authenticated_client.delete(path)).status_code == 204
+    assert db_session.query(SkippedSet).count() == 0
+
+
+async def test_skipped_set_keeps_its_target(authenticated_client: AsyncClient, routines):
+    workout = await _start(authenticated_client, routines[0])
+    press, row = [item["sets"] for item in workout["exercises"][:2]]
+    await _enter(authenticated_client, press[0], amount=11, weight_kg=20)
+    await _enter(authenticated_client, press[1], skipped=True)
+    await _enter(authenticated_client, row[0], amount=12, weight_kg=15)  # the left side only
+    await _enter(authenticated_client, row[1], skipped=True)
+    finished = await _finish(authenticated_client, workout["id"])
+    assert finished["targets_raised"] == 1
+    exercises = (await authenticated_client.get("/api/workout/routines")).json()[0]["exercises"]
+    assert [item["target_amount"] for item in exercises[0]["sets"]] == [11, 8]
+    assert exercises[1]["sets"][0]["target_amount"] == 10
+
+
+async def test_add_a_set_to_this_workout_only(authenticated_client: AsyncClient, routines):
+    workout = await _start(authenticated_client, routines[0])
+    press, row = workout["exercises"][:2]
+
+    async def add(item: dict) -> list[dict]:
+        response = await authenticated_client.post("/api/workout/sets", json={"workout_exercise_id": item["id"]})
+        assert response.status_code == 201, response.json()
+        return response.json()
+
+    added = await add(press)
+    assert [(item["set_number"], item["side"], item["target_amount"], item["target_weight_kg"]) for item in added] == [
+        (3, "BOTH", 8, 22.5)
+    ]
+    assert [(item["set_number"], item["side"]) for item in await add(row)] == [(2, "LEFT"), (2, "RIGHT")]
+    await _enter(authenticated_client, added[0], amount=20, weight_kg=30)
+    finished = await _finish(authenticated_client, workout["id"])
+    assert finished["targets_raised"] == 0
+    assert finished["workout"]["total_weight_kg"] == 1200
+    assert finished["workout"]["set_count"] == 9
+    exercises = (await authenticated_client.get("/api/workout/routines")).json()[0]["exercises"]
+    assert [len(item["sets"]) for item in exercises[:2]] == [2, 1]
+
+    again = await _start(authenticated_client, routines[0])
+    assert len(again["exercises"][0]["sets"]) == 2
+    assert len(again["exercises"][0]["last_sets"]) == 3
+
+
+async def test_add_a_set_refused(authenticated_client: AsyncClient, routines):
+    workout = await _start(authenticated_client, routines[1])
+    body = {"workout_exercise_id": workout["exercises"][0]["id"]}
+    for _ in range(19):
+        assert (await authenticated_client.post("/api/workout/sets", json=body)).status_code == 201
+    assert (await authenticated_client.post("/api/workout/sets", json=body)).status_code == 422
+    assert (await authenticated_client.post("/api/workout/sets", json={"workout_exercise_id": 999})).status_code == 404
+    await _enter(authenticated_client, workout["exercises"][0]["sets"][0], amount=10, weight_kg=40)
+    await _finish(authenticated_client, workout["id"])
+    assert (await authenticated_client.post("/api/workout/sets", json=body)).status_code == 409
 
 
 async def test_total_weight_and_one_rep_max(authenticated_client: AsyncClient, health_engine, routines):

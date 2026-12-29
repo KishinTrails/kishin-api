@@ -30,8 +30,8 @@ account.
   measurements, read-only from the database health-sync fills
 - **Training plans** - A plan imported from a JSON file, its weekly progression, and the
   completion of each training against a Garmin run
-- **Workouts** - Strength routines imported from a JSON file, the result of every set, and
-  targets raised by the results
+- **Workouts** - Strength routines imported from a JSON file, the result of every set, sets
+  skipped or added during a workout, and targets raised by the results
 - **`kishin` CLI** - The account's password, database maintenance, GPX import, cache population,
   training plans, workout routines, health data queries, geo/noise debugging, and the server itself
 

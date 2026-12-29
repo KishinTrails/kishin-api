@@ -230,13 +230,15 @@ class WorkoutSet(Base):
     Attributes:
         id: Primary key.
         workout_exercise_id: Parent exercise of the workout.
-        routine_set_id: The routine's set it was copied from, or None once that is deleted.
+        routine_set_id: The routine's set it was copied from; None for a set added during the workout, or
+            once the routine's set is deleted.
         set_number: Order within the exercise (1-indexed).
         side: LEFT or RIGHT for a one-sided exercise, BOTH otherwise.
         target_amount: Target repetitions or seconds.
         target_weight_kg: Target weight, as in RoutineSet.
         amount: Repetitions or seconds done, or None when not entered.
         weight_kg: Weight used, or None when not entered.
+        skip: The mark of a skipped set, or None. A skipped set has no result.
     """
 
     __tablename__ = "workout_sets"
@@ -256,10 +258,39 @@ class WorkoutSet(Base):
     weight_kg: Mapped[float | None] = mapped_column(Float)
 
     workout_exercise: Mapped[WorkoutExercise] = relationship("WorkoutExercise", back_populates="sets")
+    skip: Mapped[SkippedSet | None] = relationship("SkippedSet", cascade="all, delete-orphan", lazy="joined")
 
     __table_args__ = (
         UniqueConstraint("workout_exercise_id", "set_number", "side", name="uix_workout_set"),
         CheckConstraint("amount IS NULL OR amount >= 0", name="ck_workout_set_amount"),
+    )
+
+    @property
+    def skipped(self) -> bool:
+        """Whether the player chose not to do the set."""
+        return self.skip is not None
+
+    def setSkipped(self, skipped: bool) -> None:
+        """Marks the set as skipped, which clears its result, or removes the mark."""
+        if skipped:
+            self.amount = None
+            self.weight_kg = None
+            self.skip = self.skip or SkippedSet()
+        else:
+            self.skip = None
+
+
+class SkippedSet(Base):
+    """Marks a set of a workout as skipped, unlike a set that is only not entered.
+
+    Attributes:
+        workout_set_id: The set.
+    """
+
+    __tablename__ = "skipped_sets"
+
+    workout_set_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("workout_sets.id", ondelete="CASCADE"), primary_key=True
     )
 
 
@@ -340,6 +371,32 @@ def totalWeight(workout: Workout) -> float:
     )
 
 
+def _sides(exercise: Exercise) -> tuple[SideType, ...]:
+    """The sides on which each set of the exercise is entered."""
+    return (SideType.LEFT, SideType.RIGHT) if exercise.one_sided else (SideType.BOTH,)
+
+
+def addSet(item: WorkoutExercise) -> list[WorkoutSet]:
+    """Adds a set after the last one of the exercise, with the same target.
+
+    It is not linked to the routine, so its result never changes a target.
+
+    Returns:
+        The new set, one per side for a one-sided exercise.
+    """
+    last = item.sets[-1]
+    added = [
+        WorkoutSet(
+            set_number=last.set_number + 1,
+            side=side,
+            target_amount=last.target_amount,
+            target_weight_kg=last.target_weight_kg,
+        ) for side in _sides(item.exercise)
+    ]
+    item.sets.extend(added)
+    return added
+
+
 def startWorkout(routine: Routine, startedAt: datetime, bodyWeightKg: float | None, trainingId: int | None) -> Workout:
     """An unsaved Workout with the routine's exercises and current targets."""
     workout = Workout(
@@ -350,7 +407,6 @@ def startWorkout(routine: Routine, startedAt: datetime, bodyWeightKg: float | No
         body_weight_kg=bodyWeightKg,
     )
     for item in routine.exercises:
-        sides = (SideType.LEFT, SideType.RIGHT) if item.exercise.one_sided else (SideType.BOTH,)
         workout.exercises.append(
             WorkoutExercise(
                 position=item.position,
@@ -363,7 +419,7 @@ def startWorkout(routine: Routine, startedAt: datetime, bodyWeightKg: float | No
                         side=side,
                         target_amount=target.target_amount,
                         target_weight_kg=target.target_weight_kg,
-                    ) for target in item.sets for side in sides
+                    ) for target in item.sets for side in _sides(item.exercise)
                 ],
             )
         )

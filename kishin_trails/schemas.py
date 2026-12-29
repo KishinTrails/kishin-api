@@ -5,9 +5,9 @@ Provides request/response models for the API endpoints.
 """
 
 import datetime
-from typing import List, Literal
+from typing import List, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from kishin_trails.training_types import TrainingType
 from kishin_trails.workout_types import LoadType, MeasureType, SideType
@@ -517,10 +517,27 @@ class StartWorkoutIn(BaseModel):
 
 
 class SaveSetIn(BaseModel):
-    """The numbers of one set. A field left out keeps its value; null clears it."""
+    """The numbers of one set. A field left out keeps its value; null clears it.
+
+    ``skipped`` true clears both numbers and is sent without them. A number
+    entered later, or ``skipped`` false, makes it an ordinary set again.
+    """
 
     amount: int | None = Field(default=None, ge=0, le=MAX_SET_AMOUNT)
     weight_kg: float | None = Field(default=None, ge=-MAX_WEIGHT_KG, le=MAX_WEIGHT_KG)
+    skipped: bool | None = None
+
+    @model_validator(mode="after")
+    def _checkSkipped(self) -> Self:
+        if self.skipped and (self.amount is not None or self.weight_kg is not None):
+            raise ValueError("A skipped set has no numbers.")
+        return self
+
+
+class AddSetIn(BaseModel):
+    """The exercise of the open workout that gets one more set."""
+
+    workout_exercise_id: int
 
 
 class SaveNoteIn(BaseModel):
@@ -552,6 +569,7 @@ class WorkoutSetOut(SetResultOut):
     id: int
     target_amount: int
     target_weight_kg: float | None
+    skipped: bool
 
 
 class WorkoutExerciseOut(BaseModel):
@@ -579,6 +597,7 @@ class WorkoutTotalOut(BaseModel):
 class WorkoutSummaryOut(BaseModel):
     """One workout in a list; ``sets_done`` counts the sets with every number entered. Times are UTC.
 
+    ``set_count`` leaves out the skipped sets, which ``sets_skipped`` counts.
     ``total_weight_kg`` is repetitions × weight, added over the sets.
     """
 
@@ -589,6 +608,7 @@ class WorkoutSummaryOut(BaseModel):
     finished_at: datetime.datetime | None
     sets_done: int
     set_count: int
+    sets_skipped: int
     total_weight_kg: float
 
 
