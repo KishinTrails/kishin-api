@@ -55,19 +55,22 @@ jobs:
         with:
           python-version: "3.14"
 
+      # No cache, for the same reason as the image build below.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
       - name: Install the API
-        run: |
-          pip install poetry
-          poetry config virtualenvs.in-project true
-          poetry install
+        run: uv sync --locked
 
       - name: Tests
-        run: poetry run pytest
+        run: uv run --locked pytest
 
       - name: Lint and types
         run: |
-          poetry run pylint --rcfile=.github/workflows/pylintrc --fail-under=9.5 kishin_trails scripts
-          poetry run ty check
+          uv run --locked pylint --rcfile=.github/workflows/pylintrc --fail-under=9.5 kishin_trails scripts
+          uv run --locked ty check
 
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

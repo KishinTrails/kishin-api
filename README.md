@@ -6,7 +6,7 @@
 
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.128+-009688?logo=fastapi)](https://fastapi.tiangolo.com/)
 [![Python](https://img.shields.io/badge/Python-3.13+-3776AB?logo=python)](https://www.python.org/)
-[![Poetry](https://img.shields.io/badge/Poetry-2.0+-60A5FA?logo=python)](https://python-poetry.org/)
+[![uv](https://img.shields.io/badge/uv-0.13+-DE5FE9?logo=uv)](https://docs.astral.sh/uv/)
 
 ---
 
@@ -56,7 +56,7 @@ Every `/api` route except `/api/` and `/api/auth/login` needs `Authorization: Be
 ## Prerequisites
 
 - Python 3.13 or later
-- Poetry 2.0 or later
+- [uv](https://docs.astral.sh/uv/) 0.13 or later
 - PostgreSQL 17, the server health-sync writes to (locally: health-sync's `compose.dev.yaml`)
 - Docker, for the tests (see Testing below)
 - [kishin-frontend](https://github.com/KishinTrails/kishin-frontend) (optional, for UI)
@@ -66,7 +66,7 @@ Every `/api` route except `/api/` and `/api/auth/login` needs `Authorization: Be
 ### Install Dependencies
 
 ```bash
-poetry install
+uv sync
 ```
 
 ### Environment Configuration
@@ -107,8 +107,8 @@ old; a successful login clears its count. Behind a reverse proxy, set the enviro
 ### Run Development Server
 
 ```bash
-poetry run kishin run            # or: poetry run python -m kishin_trails.main
-poetry run kishin run --reload   # restart when a source file changes
+uv run kishin run            # or: uv run python -m kishin_trails.main
+uv run kishin run --reload   # restart when a source file changes
 ```
 
 The API will be available at `http://localhost:8000/api`. Both commands refuse to start while a
@@ -125,8 +125,8 @@ These provide comprehensive, always-up-to-date documentation of all available en
 
 ## `kishin` CLI
 
-Installed as a console script by `poetry install`; run `poetry run kishin --help` for
-the full command tree, or `poetry run kishin <group> --help` for one group.
+Installed as a console script by `uv sync`; run `uv run kishin --help` for
+the full command tree, or `uv run kishin <group> --help` for one group.
 
 ### `kishin password` - The Account's Password
 
@@ -136,15 +136,15 @@ was issued for, so once the server restarts with a new hash it refuses every ear
 
 ```bash
 mkdir -p dev-secrets
-poetry run kishin password dev-secrets/KISHIN_PASSWORD_HASH
+uv run kishin password dev-secrets/KISHIN_PASSWORD_HASH
 ```
 
 ### `kishin db` - Database Maintenance
 
 ```bash
-poetry run kishin db init         # create any missing tables
-poetry run kishin db stats        # row counts per table
-poetry run kishin db copy-from-sqlite cache/kishin.db   # copy a SQLite game database, once
+uv run kishin db init         # create any missing tables
+uv run kishin db stats        # row counts per table
+uv run kishin db copy-from-sqlite cache/kishin.db   # copy a SQLite game database, once
 ```
 
 `copy-from-sqlite` reads the SQLite file the earlier versions used, read-only, and copies every
@@ -168,10 +168,10 @@ The server creates its tables at startup.
 ### `kishin plan` - Training Plans
 
 ```bash
-poetry run kishin plan import plan.json --start 2026-11-16   # becomes the active plan
-poetry run kishin plan list                                  # * marks the active plan
-poetry run kishin plan show
-poetry run kishin plan delete <plan_id>
+uv run kishin plan import plan.json --start 2026-11-16   # becomes the active plan
+uv run kishin plan list                                  # * marks the active plan
+uv run kishin plan show
+uv run kishin plan delete <plan_id>
 ```
 
 The plan file holds personal goals; keep it out of the repository.
@@ -181,11 +181,11 @@ The plan file holds personal goals; keep it out of the repository.
 Read-only queries on the database named by `HEALTH_DATABASE_URL`:
 
 ```bash
-poetry run kishin health activities --days 30
-poetry run kishin health cells <activity_id>     # S2 cells crossed by its GPS track
-poetry run kishin health measures                # fat ratio and muscle mass per day
-poetry run kishin health multiplier --start 2026-11-16          # Willpower cap multiplier per day
-poetry run kishin health willpower <activity_id> --type long --target-km 12
+uv run kishin health activities --days 30
+uv run kishin health cells <activity_id>     # S2 cells crossed by its GPS track
+uv run kishin health measures                # fat ratio and muscle mass per day
+uv run kishin health multiplier --start 2026-11-16          # Willpower cap multiplier per day
+uv run kishin health willpower <activity_id> --type long --target-km 12
 ```
 
 ### `kishin gpx import` - Import GPX Tracks
@@ -193,25 +193,25 @@ poetry run kishin health willpower <activity_id> --type long --target-km 12
 Import a GPX file and mark its S2 cells as explored.
 
 ```bash
-poetry run kishin gpx import <gpx_file> [--resolution 16] [--dry-run]
+uv run kishin gpx import <gpx_file> [--resolution 16] [--dry-run]
 ```
 
 ### `kishin geo` - Debug Geo/S2/Overpass Utilities
 
 ```bash
-poetry run kishin geo cell <lat> <lng> [--resolution 16]
-poetry run kishin geo info <s2_cell> [--parent-level 0]
-poetry run kishin geo h3 <h3_cell>
-poetry run kishin geo locations [--location <name>]
-poetry run kishin geo overpass <s2_cell> [--execute]
+uv run kishin geo cell <lat> <lng> [--resolution 16]
+uv run kishin geo info <s2_cell> [--parent-level 0]
+uv run kishin geo h3 <h3_cell>
+uv run kishin geo locations [--location <name>]
+uv run kishin geo overpass <s2_cell> [--execute]
 ```
 
 ### `kishin noise` - Perlin Noise Fog-of-War Gate
 
 ```bash
-poetry run kishin noise cell <s2_cell> [--scale] [--octaves] [--amplitude-decay]
-poetry run kishin noise search --config <config.json>
-poetry run kishin noise clear-cache [--yes]
+uv run kishin noise cell <s2_cell> [--scale] [--octaves] [--amplitude-decay]
+uv run kishin noise search --config <config.json>
+uv run kishin noise clear-cache [--yes]
 ```
 
 `search` grid-searches Perlin noise parameters against S2 cells with configurable
@@ -234,9 +234,9 @@ activation conditions. **Config file format:**
 ### `kishin cache` - Pre-populate the POI Cache
 
 ```bash
-poetry run kishin cache populate 89c25a221,89c25a223 [--dry-run] [--fill-polygons] [--no-cache]
-poetry run kishin cache populate --fill-only
-poetry run kishin cache show 89c25a221
+uv run kishin cache populate 89c25a221,89c25a223 [--dry-run] [--fill-polygons] [--no-cache]
+uv run kishin cache populate --fill-only
+uv run kishin cache show 89c25a221
 ```
 
 `populate` takes comma-separated S2 cell IDs (level <= 16), uncompacts them to level

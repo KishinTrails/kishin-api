@@ -1,9 +1,8 @@
 version: 2
 updates:
-  # Python packages in pyproject.toml and poetry.lock. Dependabot reads Poetry projects through
-  # the pip ecosystem. Minor and patch updates arrive as one pull request; a major update is
+  # Python packages in pyproject.toml and uv.lock. Minor and patch updates arrive as one pull request; a major update is
   # its own pull request.
-  - package-ecosystem: pip
+  - package-ecosystem: uv
     directory: /
     schedule:
       interval: weekly

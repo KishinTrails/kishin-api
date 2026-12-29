@@ -2,23 +2,23 @@
 fetch_tiles.py — Download OSM raster tile PNGs covering a bounding box into cache/.
 
 Usage:
-    poetry run python scripts/fetch_tiles.py \\
+    uv run python scripts/fetch_tiles.py \\
         --sw 45.68 2.95 --ne 45.82 3.20 --zoom 14
 
     # Use Stamen Toner (high-contrast, better text rendering):
-    poetry run python scripts/fetch_tiles.py \\
+    uv run python scripts/fetch_tiles.py \\
         --sw 45.68 2.95 --ne 45.82 3.20 --zoom 14 --source toner
 
     # Custom tile source:
-    poetry run python scripts/fetch_tiles.py \\
+    uv run python scripts/fetch_tiles.py \\
         --sw 45.68 2.95 --ne 45.82 3.20 --zoom 14 --tile-url "https://example.com/{z}/{x}/{y}.png"
 
     # Stitch downloaded tiles into one image:
-    poetry run python scripts/fetch_tiles.py \\
+    uv run python scripts/fetch_tiles.py \\
         --sw 45.68 2.95 --ne 45.82 3.20 --zoom 14 --stitch output.png
 
     # Stitch with ukiyo-e effect applied to each tile:
-    poetry run python scripts/fetch_tiles.py \\
+    uv run python scripts/fetch_tiles.py \\
         --sw 45.68 2.95 --ne 45.82 3.20 --zoom 14 --stitch output.png --ukiyo-e
 
 Tiles are saved as cache/{z}_{x}_{y}.{source}.png. Already-present tiles are skipped.

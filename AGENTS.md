@@ -9,37 +9,37 @@ login for its single account. README.md lists the routes, settings and `kishin` 
 
 **Running tests (single test):**
 ```bash
-poetry run pytest tests/test_overpass.py::test_defaults_are_reasonable -v
+uv run pytest tests/test_overpass.py::test_defaults_are_reasonable -v
 ```
 
 **Run all tests:**
 ```bash
-poetry run pytest -v
+uv run pytest -v
 ```
 
 **Run tests with coverage:**
 ```bash
-poetry run pytest --cov=kishin_trails -v
+uv run pytest --cov=kishin_trails -v
 ```
 
 **Run type checker:**
 ```bash
-poetry run ty check
+uv run ty check
 ```
 
 **Development server:**
 ```bash
-poetry run python -m kishin_trails.main
+uv run python -m kishin_trails.main
 ```
 
-**Install dependencies (Poetry):**
+**Install dependencies (uv):**
 ```bash
-poetry install
+uv sync
 ```
 
 **Lint:**
 ```bash
-poetry run pylint --rcfile=.github/workflows/pylintrc --fail-under=9.5 kishin_trails scripts   # as in CI
+uv run pylint --rcfile=.github/workflows/pylintrc --fail-under=9.5 kishin_trails scripts   # as in CI
 ```
 
 ## Code Style Guidelines

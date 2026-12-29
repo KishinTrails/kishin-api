@@ -23,17 +23,16 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Install Poetry
-        run: pip install poetry
-
-      - name: Configure Poetry in-project virtualenv
-        run: poetry config virtualenvs.in-project true
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
 
       - name: Install dependencies
-        run: poetry install
+        run: uv sync --locked
 
       - name: Run pylint
-        run: poetry run pylint --rcfile=.github/workflows/pylintrc --fail-under=9.5 kishin_trails scripts
+        run: uv run --locked pylint --rcfile=.github/workflows/pylintrc --fail-under=9.5 kishin_trails scripts
 
       - name: Run ty
-        run: poetry run ty check
+        run: uv run --locked ty check

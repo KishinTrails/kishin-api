@@ -10,7 +10,7 @@ on:
     paths:
       - Dockerfile
       - .dockerignore
-      - poetry.lock
+      - uv.lock
       - pyproject.toml
       - .github/workflows/pr_image_build.yaml
 

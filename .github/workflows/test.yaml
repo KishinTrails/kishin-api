@@ -23,14 +23,13 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Install Poetry
-        run: pip install poetry
-
-      - name: Configure Poetry in-project virtualenv
-        run: poetry config virtualenvs.in-project true
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
 
       - name: Install dependencies
-        run: poetry install
+        run: uv sync --locked
 
       - name: Run pytest
-        run: poetry run pytest --cov kishin_trails --cov-report=term-missing
+        run: uv run --locked pytest --cov kishin_trails --cov-report=term-missing

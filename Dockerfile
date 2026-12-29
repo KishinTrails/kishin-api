@@ -20,31 +20,34 @@ COPY frontend-src/ ./
 ENV VITE_API_BASE=/api
 RUN npm run build
 
+# --- uv ---------------------------------------------------------------------
+# A stage of its own so that Dependabot sees the image and moves its version and digest.
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+
 # --- the API's dependencies ----------------------------------------------
 FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
 
+COPY --from=uv /uv /usr/local/bin/uv
+
+# The image's own Python, never one uv downloads. copy: the packages are files in .venv, not
+# links into uv's cache, which the next stage does not have.
+ENV UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1
+
 WORKDIR /app
 
-# Compiler and cmake are for h3, which has no wheel for Python 3.15 yet and is built from source.
-# s2geometry comes as a wheel from PyPI. Remove both packages once h3 publishes a 3.15 wheel.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential \
-        cmake \
-    && rm -rf /var/lib/apt/lists/*
-
-# Dependencies first, in a layer that is only invalidated when pyproject.toml or poetry.lock
-# change. --no-root skips the kishin_trails package, whose source is not copied yet.
-# no-pip: the virtual environment gets no pip; Poetry installs without it.
-COPY pyproject.toml poetry.lock README.md LICENSE ./
-RUN pip install --no-cache-dir poetry \
-    && poetry config virtualenvs.in-project true \
-    && poetry config virtualenvs.options.no-pip true \
-    && poetry install --only main --no-interaction --no-ansi --no-root
+# Dependencies first, in a layer that is only invalidated when pyproject.toml or uv.lock
+# change. --no-install-project skips the kishin_trails package, whose source is not copied yet.
+# --locked fails if uv.lock does not match pyproject.toml. uv puts no pip in the environment.
+# Every package comes as a wheel: there is no compiler here.
+COPY pyproject.toml uv.lock README.md LICENSE ./
+RUN uv sync --locked --no-dev --no-install-project
 
 COPY kishin_trails/ ./kishin_trails/
 
-# Install the kishin_trails package itself (omitted by --no-root above).
-RUN poetry install --only main --no-interaction --no-ansi
+# Install the kishin_trails package itself (omitted by --no-install-project above).
+RUN uv sync --locked --no-dev
 
 # --- what runs --------------------------------------------------------------
 FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
