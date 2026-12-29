@@ -94,7 +94,7 @@ async def test_candidates(authenticated_client: AsyncClient, health_engine, plan
 
 
 async def test_candidates_of_a_tick_item(authenticated_client: AsyncClient, health_engine, plan):
-    response = await authenticated_client.get(f"/api/plan/trainings/{_training(plan, 1, 3)}/candidates")
+    response = await authenticated_client.get(f"/api/plan/trainings/{_training(plan, 1, 4)}/candidates")
     assert response.json() == []
 
 
@@ -135,7 +135,7 @@ async def test_complete_a_tick_item_and_undo(authenticated_client: AsyncClient, 
     [
         (1, {"activity_id": "1002"}, 422, "A run needs an activity and an RPE."),
         (1, {"activity_id": "42", "rpe": 4}, 404, "Activity not found."),
-        (3, {"activity_id": "1002", "rpe": 4}, 422, "A tick item takes no activity and no RPE."),
+        (3, {"activity_id": "1002", "rpe": 4}, 422, "A tick item takes no activity."),
     ],
 )
 async def test_completion_refused(authenticated_client: AsyncClient, health_engine, plan, position, body, status, detail):

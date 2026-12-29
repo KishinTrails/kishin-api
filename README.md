@@ -17,7 +17,7 @@
 ---
 
 Backend API service for the Kishin Trails project: OSM data integration, S2 cell fog-of-war
-mechanics, the athlete's Garmin and Withings data, training plans, and login for its single
+mechanics, the athlete's Garmin and Withings data, training plans, strength workouts, and login for its single
 account.
 
 ## Features
@@ -30,8 +30,10 @@ account.
   measurements, read-only from the database health-sync fills
 - **Training plans** - A plan imported from a JSON file, its weekly progression, and the
   completion of each training against a Garmin run
+- **Workouts** - Strength routines imported from a JSON file, the result of every set, and
+  targets raised by the results
 - **`kishin` CLI** - The account's password, database maintenance, GPX import, cache population,
-  training plans, health data queries, geo/noise debugging, and the server itself
+  training plans, workout routines, health data queries, geo/noise debugging, and the server itself
 
 ## API routes
 
@@ -46,7 +48,8 @@ Every API route is under `/api`. Every other path is a page of the web app when
 | `/api/trails` | The explored S2 cells: list, and record a new one |
 | `/api/noise` | Perlin noise values of a set of S2 cells |
 | `/api/athlete` | Activities, daily totals, one activity with its track and records, body measurements |
-| `/api/plan` | The active plan's progression; candidate runs and completion of a training |
+| `/api/plan` | The active plan's progression; candidate runs and completion of a training, or of one half of a cross-training |
+| `/api/workout` | Routines and their targets, workouts and the numbers of each set, the history of an exercise |
 | `/withings` | A static page showing the code of Withings' OAuth redirect (health-sync's first sync) |
 
 Every `/api` route except `/api/` and `/api/auth/login` needs `Authorization: Bearer <token>`.
@@ -86,8 +89,8 @@ Create a `.env` file in the project root.
   (git-ignored); `kishin password` writes it
 
 **Optional settings** (defaults in `kishin_trails/config.py`):
-- `HEALTH_DATABASE_URL` - health-sync's PostgreSQL database, read by `/athlete`, `/plan` and
-  `kishin health`; read from `/run/secrets/HEALTH_DATABASE_URL` or
+- `HEALTH_DATABASE_URL` - health-sync's PostgreSQL database, read by `/athlete`, `/plan`,
+  `/workout` (body weight) and `kishin health`; read from `/run/secrets/HEALTH_DATABASE_URL` or
   `dev-secrets/HEALTH_DATABASE_URL`, like `DATABASE_URL`. `HEALTH_DB_PREFIX` is health-sync's
   schema name prefix
 - `TIMEZONE` - IANA time zone deciding the calendar day of a Withings reading (default `UTC`)
@@ -153,7 +156,7 @@ reported and skipped; its old tables (`users`, `user_*`) are ignored.
 
 ### The database
 
-The game data (tiles, POIs, noise cache, explored tiles, plans) is in a PostgreSQL database,
+The game data (tiles, POIs, noise cache, explored tiles, plans, workouts) is in a PostgreSQL database,
 `kishin`, on the server that holds health-sync's `health` database. One user, `kishin-trails`,
 owns `kishin` and reads `health`. health-sync's `db/setup.sh` creates the user; `db/setup.sh`
 here creates the database. Locally, with health-sync's development database running
@@ -175,6 +178,20 @@ uv run kishin plan delete <plan_id>
 ```
 
 The plan file holds personal goals; keep it out of the repository.
+
+### `kishin routine` - Workout Routines
+
+```bash
+uv run kishin routine import routine.json             # --replace takes the file's exercises and targets
+uv run kishin routine list
+uv run kishin routine show <routine_id>
+uv run kishin routine export <routine_id> > routine.json
+uv run kishin routine delete <routine_id>             # its workouts stay
+```
+
+The file format is described in `kishin_trails/routine_file.py`. Finishing a workout raises the
+targets in the database, so to change a routine and keep them, export it, edit the file and import
+it with `--replace`. Keep the file out of the repository.
 
 ### `kishin health` - Read the health-sync Database
 

@@ -6,7 +6,8 @@ made of segments, or an item the player ticks. A PlanWeek gives a week its phase
 A Plan is an ordered list of weeks and trainings. ActivePlan, a single row,
 records which plan the player follows and since when. A TrainingCompletion records that a training
 is done: a run with the Garmin activity and RPE that completed it, a tick item
-alone.
+alone or, for a gym session, with an RPE. A TrainingHalf records one half of a
+cross-training, which is done when both halves are.
 
 ``main.py`` and the ``kishin db init`` command import this module, so
 ``Base.metadata.create_all`` creates these tables. The enums are in
@@ -25,6 +26,7 @@ from kishin_trails.database import Base
 from kishin_trails.training_types import (
     TICK_TYPES,
     WEEK_COMPOSITION,
+    HalfType,
     SegmentType,
     TrainingType,
     WeekPhase,
@@ -101,6 +103,8 @@ class Training(Base):
         position: Order within the week (1-indexed).
         training_type: Category of the item.
         segments: Ordered segments; empty for tick items.
+        completion: That it is done, or None.
+        halves: The halves done of a cross-training; empty for the other types.
     """
 
     __tablename__ = "trainings"
@@ -123,6 +127,11 @@ class Training(Base):
         back_populates="training",
         cascade="all, delete-orphan",
         uselist=False,
+    )
+    halves: Mapped[list[TrainingHalf]] = relationship(
+        "TrainingHalf",
+        back_populates="training",
+        cascade="all, delete-orphan",
     )
 
     __table_args__ = (
@@ -205,15 +214,16 @@ class TrainingCompletion(Base):
     """That a training is done.
 
     A run carries the Garmin activity that completed it and the RPE the player
-    entered; a tick item carries neither. ``activity_id`` points into the
-    health-sync database, so it has no foreign key.
+    entered. A tick item carries no activity, and an RPE only for a gym session
+    the player rated. ``activity_id`` points into the health-sync database, so
+    it has no foreign key.
 
     Attributes:
         id: Primary key.
         training_id: The training; completed at most once.
         completed_at: When the player marked it done (UTC).
         activity_id: GarminDB activity id, or None for a tick item. Completes at most one training.
-        rpe: RPE entered by the player (1-10), or None for a tick item.
+        rpe: RPE entered by the player (1-10), or None.
     """
 
     __tablename__ = "training_completions"
@@ -227,6 +237,32 @@ class TrainingCompletion(Base):
     training: Mapped[Training] = relationship("Training", back_populates="completion")
 
     __table_args__ = (CheckConstraint("rpe IS NULL OR rpe BETWEEN 1 AND 10", name="ck_completion_rpe"),)
+
+
+class TrainingHalf(Base):
+    """That one half of a cross-training is done: its run or its upper-body workout.
+
+    A cross-training ticked before halves existed has a completion and no halves.
+
+    Attributes:
+        id: Primary key.
+        training_id: The cross-training.
+        half: RUN or UPPER_BODY.
+        completed_at: When it was marked done (UTC).
+        activity_id: GarminDB activity id of the run, or None for a tick by hand.
+    """
+
+    __tablename__ = "training_halves"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    training_id: Mapped[int] = mapped_column(Integer, ForeignKey("trainings.id"), nullable=False, index=True)
+    half: Mapped[HalfType] = mapped_column(Enum(HalfType, native_enum=False), nullable=False)
+    completed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    activity_id: Mapped[str | None] = mapped_column(String, unique=True)
+
+    training: Mapped[Training] = relationship("Training", back_populates="halves")
+
+    __table_args__ = (UniqueConstraint("training_id", "half", name="uix_training_half"),)
 
 
 #: Primary key of the only ActivePlan row.

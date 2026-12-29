@@ -18,6 +18,7 @@ from kishin_trails import database
 from kishin_trails.cache import initDb as initCacheDb
 from kishin_trails.models import POI, ExploredTile, NoiseCache, PostProcessingPoI, Tile
 from kishin_trails.training import Plan, TrainingCompletion
+from kishin_trails.workout import Routine, Workout
 
 from .common import fail, openSession
 
@@ -49,6 +50,8 @@ def stats() -> None:
             "noise cache entries": session.scalar(select(func.count()).select_from(NoiseCache)),  # pylint: disable=not-callable
             "plans": session.scalar(select(func.count()).select_from(Plan)),  # pylint: disable=not-callable
             "training completions": session.scalar(select(func.count()).select_from(TrainingCompletion)),  # pylint: disable=not-callable
+            "routines": session.scalar(select(func.count()).select_from(Routine)),  # pylint: disable=not-callable
+            "workouts": session.scalar(select(func.count()).select_from(Workout)),  # pylint: disable=not-callable
         }
 
         width = max(len(name) for name in counts)

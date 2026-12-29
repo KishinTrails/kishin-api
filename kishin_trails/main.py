@@ -20,6 +20,7 @@ from kishin_trails.trails import router as trails_router
 from kishin_trails.noise import router as noise_router
 from kishin_trails.athlete import router as athlete_router
 from kishin_trails.plan import router as plan_router
+from kishin_trails.workout_routes import router as workout_router
 from kishin_trails.cache import initDb as initCacheDb
 from kishin_trails.config import servingProblems, settings
 
@@ -124,6 +125,7 @@ if noise_router:
     api.include_router(noise_router)
 api.include_router(athlete_router)
 api.include_router(plan_router)
+api.include_router(workout_router)
 app.include_router(api)
 
 # Static page that displays the code Withings appends to its OAuth redirect, so that a

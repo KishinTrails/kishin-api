@@ -2,7 +2,7 @@
 
 ## Project Overview
 FastAPI server for the Kishin project: OSM data via the Overpass API, S2 fog-of-war cells, read-only
-Garmin and Withings data from health-sync's database (`/athlete`), training plans (`/plan`), and
+Garmin and Withings data from health-sync's database (`/athlete`), training plans (`/plan`), strength workouts (`/workout`), and
 login for its single account. README.md lists the routes, settings and `kishin` commands.
 
 ## Build & Test Commands

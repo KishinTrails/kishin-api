@@ -43,3 +43,13 @@ WEEK_COMPOSITION = {
     TrainingType.LEG_DAY: 1,
     TrainingType.YOGA: 3,
 }
+
+#: Trainings done at the gym. The player can rate them with an RPE; a routine can complete them.
+STRENGTH_TYPES = frozenset({TrainingType.CROSS_TRAINING, TrainingType.LEG_DAY})
+
+
+class HalfType(enum.Enum):
+    """The two parts of a cross-training."""
+
+    RUN = "RUN"
+    UPPER_BODY = "UPPER_BODY"

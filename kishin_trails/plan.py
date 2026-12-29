@@ -3,7 +3,8 @@ Training plan router: the active plan's progression and manual completion.
 
 A run is completed by linking a Garmin activity and entering an RPE (wiki
 "Athlete Integration" §6). Any running activity of the training's week is
-accepted, whatever its distance or duration. Cross-training, leg day and yoga are ticked. The plan
+accepted, whatever its distance or duration. Leg day and yoga are ticked. Cross-training
+has two halves, a run and an upper-body workout, and is done when both are. The plan
 itself is imported from a local file with ``kishin plan import``; no route
 creates or edits plans. Willpower is not computed here.
 """
@@ -27,6 +28,7 @@ from kishin_trails.database import getDb
 from kishin_trails.dependencies import requireLogin
 from kishin_trails.schemas import (
     ActivitySummaryOut,
+    CompleteHalfIn,
     CompleteTrainingIn,
     CompletionActivityOut,
     CompletionOut,
@@ -34,10 +36,13 @@ from kishin_trails.schemas import (
     PlanSegmentOut,
     PlanTrainingOut,
     PlanWeekOut,
+    TrainingHalfOut,
+    TrainingWorkoutOut,
     WeekRunningOut,
 )
-from kishin_trails.training import ACTIVE_PLAN_ID, ActivePlan, Plan, Training, TrainingCompletion
-from kishin_trails.training_types import TICK_TYPES
+from kishin_trails.training import ACTIVE_PLAN_ID, ActivePlan, Plan, Training, TrainingCompletion, TrainingHalf
+from kishin_trails.training_types import STRENGTH_TYPES, TICK_TYPES, HalfType, TrainingType
+from kishin_trails.workout import Workout
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +50,7 @@ router = APIRouter(prefix="/plan", tags=["plan"], dependencies=[Depends(requireL
 
 #: GarminDB sport of the activities that can complete a run.
 RUNNING_SPORT = "running"
+
 
 def optionalHealthConnection() -> Iterator[Connection | None]:
     """FastAPI dependency: a health database connection, or None when it is not configured or not reachable."""
@@ -96,21 +102,99 @@ def getTraining(session: Session, trainingId: int) -> Training:
     return training
 
 
-def _completionOut(completion: TrainingCompletion, conn: Connection | None) -> CompletionOut:
-    activity = None
-    if completion.activity_id is not None:
-        summary = health.getActivity(conn, completion.activity_id) if conn is not None else None
-        activity = CompletionActivityOut(
-            activity_id=completion.activity_id,
-            name=summary.name if summary else None,
-            start_time=summary.start_time if summary else None,
-            distance_km=summary.distance_km if summary else None,
-            moving_sec=summary.moving_sec if summary else None,
+def utcNow() -> datetime.datetime:
+    """Now, as the naive UTC the game tables store."""
+    return datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
+
+
+def linkedActivityIds(session: Session) -> set[str]:
+    """The Garmin activities that already complete a run or the run half of a cross-training."""
+    completions = select(TrainingCompletion.activity_id).where(TrainingCompletion.activity_id.is_not(None))
+    halves = select(TrainingHalf.activity_id).where(TrainingHalf.activity_id.is_not(None))
+    return {activityId for query in (completions, halves) for activityId in session.scalars(query) if activityId}
+
+
+def checkActivity(session: Session, conn: Connection | None, activityId: str) -> None:
+    """Checks that a Garmin activity exists and completes nothing yet.
+
+    Raises:
+        HTTPException: 503 without the health database, 404 for an unknown activity, 409 for a linked one.
+    """
+    if conn is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The health database is not available."
         )
-    return CompletionOut(completed_at=completion.completed_at, rpe=completion.rpe, activity=activity)
+    if health.getActivity(conn, activityId) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Activity not found.")
+    if activityId in linkedActivityIds(session):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="The activity already completes another training."
+        )
 
 
-def _trainingOut(training: Training, conn: Connection | None) -> PlanTrainingOut:
+def halfDone(training: Training, half: HalfType) -> bool:
+    """Whether a half is done; a completed cross-training has both, also when it was ticked before halves existed."""
+    return training.completion is not None or any(row.half is half for row in training.halves)
+
+
+def completeHalf(training: Training, half: HalfType, activityId: str | None = None, rpe: int | None = None) -> None:
+    """Records a half that is not done, and the completion when it is the second one."""
+    now = utcNow()
+    training.halves.append(TrainingHalf(half=half, completed_at=now, activity_id=activityId))
+    if {row.half for row in training.halves} == set(HalfType):
+        training.completion = TrainingCompletion(completed_at=now, rpe=rpe)
+
+
+def _activityOut(activityId: str | None, conn: Connection | None) -> CompletionActivityOut | None:
+    if activityId is None:
+        return None
+    summary = health.getActivity(conn, activityId) if conn is not None else None
+    return CompletionActivityOut(
+        activity_id=activityId,
+        name=summary.name if summary else None,
+        start_time=summary.start_time if summary else None,
+        distance_km=summary.distance_km if summary else None,
+        moving_sec=summary.moving_sec if summary else None,
+    )
+
+
+def _completionOut(completion: TrainingCompletion, conn: Connection | None) -> CompletionOut:
+    return CompletionOut(
+        completed_at=completion.completed_at,
+        rpe=completion.rpe,
+        activity=_activityOut(completion.activity_id, conn),
+    )
+
+
+def _halvesOut(training: Training, conn: Connection | None) -> list[TrainingHalfOut]:
+    """Both halves of a cross-training; an empty list for another type."""
+    if training.training_type is not TrainingType.CROSS_TRAINING:
+        return []
+    rows = {row.half: row for row in training.halves}
+    # Ticked before halves existed: the halves were done when the whole was.
+    fallback = training.completion.completed_at if training.completion is not None else None
+    return [
+        TrainingHalfOut(
+            half=half.value,
+            completed_at=rows[half].completed_at if half in rows else fallback,
+            activity=_activityOut(rows[half].activity_id, conn) if half in rows else None,
+        ) for half in HalfType
+    ]
+
+
+def _latestWorkouts(session: Session, trainings: list[Training]) -> dict[int, Workout]:
+    """The latest workout of each gym training that has one, by training id."""
+    ids = [training.id for training in trainings if training.training_type in STRENGTH_TYPES]
+    workouts = session.scalars(select(Workout).where(Workout.training_id.in_(ids)).order_by(Workout.id))
+    return {workout.training_id: workout for workout in workouts if workout.training_id is not None}
+
+
+def _singleTrainingOut(session: Session, training: Training, conn: Connection | None) -> PlanTrainingOut:
+    return _trainingOut(training, conn, _latestWorkouts(session, [training]))
+
+
+def _trainingOut(training: Training, conn: Connection | None, workouts: dict[int, Workout]) -> PlanTrainingOut:
+    workout = workouts.get(training.id)
     distanceKm, durationSec = trainingTargets(training)
     return PlanTrainingOut(
         id=training.id,
@@ -131,6 +215,10 @@ def _trainingOut(training: Training, conn: Connection | None) -> PlanTrainingOut
             ) for segment in training.segments
         ],
         completion=_completionOut(training.completion, conn) if training.completion else None,
+        halves=_halvesOut(training, conn),
+        workout=TrainingWorkoutOut(
+            id=workout.id, routine_name=workout.routine_name, finished=workout.finished_at is not None
+        ) if workout else None,
     )
 
 
@@ -168,6 +256,7 @@ def _weeksOut(
     startDate: datetime.date,
     conn: Connection | None,
     running: dict[int, WeekRunningOut] | None,
+    workouts: dict[int, Workout],
 ) -> list[PlanWeekOut]:
     trainingsByWeek: dict[int, list[Training]] = {}
     for training in plan.trainings:
@@ -182,7 +271,9 @@ def _weeksOut(
                 phase=week.phase.value,
                 start=start,
                 end=end,
-                trainings=[_trainingOut(training, conn) for training in trainingsByWeek.get(week.week_number, [])],
+                trainings=[
+                    _trainingOut(training, conn, workouts) for training in trainingsByWeek.get(week.week_number, [])
+                ],
                 running=running.get(week.week_number) if running is not None else None,
             )
         )
@@ -222,14 +313,17 @@ def getPlan(session: DbSession, conn: OptionalHealth) -> PlanOut:
         current_week=active.currentWeek(today),
         week_count=weekCount,
         health_available=conn is not None,
-        weeks=_weeksOut(plan, active.start_date, conn, running),
+        weeks=_weeksOut(plan, active.start_date, conn, running, _latestWorkouts(session, plan.trainings)),
     )
 
 
 @router.get(
     "/trainings/{training_id}/candidates",
     summary="Activities that can complete a run",
-    description="Garmin running activities of the training's week that are not linked to another training.",
+    description=(
+        "Garmin running activities of the training's week that are not linked to another training, "
+        "for a run or for the run half of a cross-training."
+    ),
     response_model=list[ActivitySummaryOut],
 )
 def getCandidates(
@@ -239,7 +333,7 @@ def getCandidates(
 ) -> list[health.Activity]:
     """Unlinked running activities of the training's week, oldest first."""
     training = getTraining(session, training_id)
-    if training.training_type in TICK_TYPES:
+    if training.training_type in TICK_TYPES and training.training_type is not TrainingType.CROSS_TRAINING:
         return []
     active = session.get(ActivePlan, ACTIVE_PLAN_ID)
     startDate = active.start_date if active is not None and active.plan_id == training.plan_id else None
@@ -247,7 +341,7 @@ def getCandidates(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The training is not in the active plan.")
 
     monday, sunday = weekRange(startDate, training.week_number)
-    linked = set(session.scalars(select(TrainingCompletion.activity_id).where(TrainingCompletion.activity_id.is_not(None))))
+    linked = linkedActivityIds(session)
     activities = health.queryActivities(
         conn,
         datetime.datetime.combine(monday, datetime.time.min),
@@ -262,7 +356,7 @@ def getCandidates(
     summary="Mark a training done",
     description=(
         "A run takes a Garmin activity and an RPE; any distance or duration is accepted. "
-        "A tick item takes neither."
+        "Cross-training, with both its halves, and leg day take an optional RPE. Yoga takes neither."
     ),
     response_model=PlanTrainingOut,
     status_code=status.HTTP_201_CREATED,
@@ -279,36 +373,28 @@ def completeTraining(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The training is already done.")
 
     if training.training_type in TICK_TYPES:
-        if body.activity_id is not None or body.rpe is not None:
+        if body.activity_id is not None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="A tick item takes no activity and no RPE."
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="A tick item takes no activity."
             )
+        if body.rpe is not None and training.training_type not in STRENGTH_TYPES:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Yoga takes no RPE.")
     else:
         if body.activity_id is None or body.rpe is None:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="A run needs an activity and an RPE."
             )
-        if conn is None:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The health database is not available."
-            )
-        activity = health.getActivity(conn, body.activity_id)
-        if activity is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Activity not found.")
-        taken = session.scalar(select(TrainingCompletion).where(TrainingCompletion.activity_id == body.activity_id))
-        if taken is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail="The activity already completes another training."
-            )
+        checkActivity(session, conn, body.activity_id)
 
-    training.completion = TrainingCompletion(
-        completed_at=datetime.datetime.now(datetime.UTC).replace(tzinfo=None),
-        activity_id=body.activity_id,
-        rpe=body.rpe,
-    )
+    if training.training_type is TrainingType.CROSS_TRAINING:
+        for half in HalfType:
+            if not halfDone(training, half):
+                completeHalf(training, half, rpe=body.rpe)
+    else:
+        training.completion = TrainingCompletion(completed_at=utcNow(), activity_id=body.activity_id, rpe=body.rpe)
     session.commit()
     session.refresh(training)
-    return _trainingOut(training, conn)
+    return _singleTrainingOut(session, training, conn)
 
 
 @router.delete(
@@ -317,9 +403,78 @@ def completeTraining(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def uncompleteTraining(training_id: int, session: DbSession) -> None:
-    """Removes the completion."""
+    """Removes the completion, and both halves of a cross-training. Workouts stay."""
     training = getTraining(session, training_id)
     if training.completion is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The training is not done.")
     training.completion = None
+    training.halves.clear()
+    session.commit()
+
+
+def _crossTraining(session: Session, trainingId: int) -> Training:
+    """A cross-training, or 404 / 422."""
+    training = getTraining(session, trainingId)
+    if training.training_type is not TrainingType.CROSS_TRAINING:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Only a cross-training has halves."
+        )
+    return training
+
+
+@router.post(
+    "/trainings/{training_id}/halves/{half}",
+    summary="Mark one half of a cross-training done",
+    description=(
+        "The run takes an optional Garmin activity. The second half completes the training and takes an "
+        "optional RPE for the whole session."
+    ),
+    response_model=PlanTrainingOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def completeTrainingHalf(
+    training_id: int,
+    half: HalfType,
+    body: CompleteHalfIn,
+    session: DbSession,
+    conn: OptionalHealth,
+) -> PlanTrainingOut:
+    """Records one half."""
+    training = _crossTraining(session, training_id)
+    if halfDone(training, half):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This half is already done.")
+    if body.rpe is not None and not training.halves:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="The RPE is given with the second half."
+        )
+    if body.activity_id is not None:
+        if half is not HalfType.RUN:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Only the run takes an activity."
+            )
+        checkActivity(session, conn, body.activity_id)
+
+    completeHalf(training, half, body.activity_id, body.rpe)
+    session.commit()
+    session.refresh(training)
+    return _singleTrainingOut(session, training, conn)
+
+
+@router.delete(
+    "/trainings/{training_id}/halves/{half}",
+    summary="Undo one half of a cross-training",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def uncompleteTrainingHalf(training_id: int, half: HalfType, session: DbSession) -> None:
+    """Removes one half and the completion; the other half stays. Workouts stay."""
+    training = _crossTraining(session, training_id)
+    if not halfDone(training, half):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This half is not done.")
+    if training.completion is not None:
+        for other in HalfType:
+            # Ticked before halves existed: keep the other half as a row of its own.
+            if other is not half and not any(row.half is other for row in training.halves):
+                training.halves.append(TrainingHalf(half=other, completed_at=training.completion.completed_at))
+        training.completion = None
+    training.halves = [row for row in training.halves if row.half is not half]
     session.commit()

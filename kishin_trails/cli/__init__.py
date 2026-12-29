@@ -35,6 +35,11 @@ Training plans, imported from a local JSON file:
     kishin plan import plan.json --start 2026-11-16
     kishin plan show
 
+Workout routines, imported from a local JSON file:
+
+    kishin routine import routine.json
+    kishin routine show 1
+
 Reading the health-sync measurement database (read-only):
 
     kishin health activities --days 30
@@ -55,7 +60,7 @@ import typer
 
 from kishin_trails.config import servingProblems, settings
 
-from . import cache, db, geo, gpx, health, noise, password, plan
+from . import cache, db, geo, gpx, health, noise, password, plan, routine
 from .common import fail
 
 app = typer.Typer(help="Kishin Trails administration.", no_args_is_help=True)
@@ -67,6 +72,7 @@ app.add_typer(geo.app, name="geo")
 app.add_typer(noise.app, name="noise")
 app.add_typer(health.app, name="health")
 app.add_typer(plan.app, name="plan")
+app.add_typer(routine.app, name="routine")
 
 
 @app.command("run")

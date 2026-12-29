@@ -594,6 +594,13 @@ def dailyMeasures(
     return list(byDay.items())
 
 
+def latestMeasure(conn: Connection, typeCode: int) -> float | None:
+    """The most recent measurement of one Withings type, or None."""
+    return conn.scalar(
+        select(measures.c.value).where(measures.c.type == typeCode).order_by(measures.c.measured_at.desc()).limit(1)
+    )
+
+
 @dataclass(frozen=True)
 class Series:
     """The daily values of one Withings measure type and their moving average."""

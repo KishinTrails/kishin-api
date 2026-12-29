@@ -9,6 +9,13 @@ from typing import List, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from kishin_trails.training_types import TrainingType
+from kishin_trails.workout_types import LoadType, MeasureType, SideType
+
+#: Highest repetitions or seconds, and weight, a set accepts: a guard against typing mistakes.
+MAX_SET_AMOUNT = 3600
+MAX_WEIGHT_KG = 1000
+
 
 class Token(BaseModel):
     """Schema for the JWT access token response.
@@ -360,6 +367,26 @@ class CompletionOut(BaseModel):
     activity: CompletionActivityOut | None
 
 
+class TrainingHalfOut(BaseModel):
+    """One half of a cross-training, done or not.
+
+    ``completed_at`` is None when the half is not done. ``activity`` is the
+    Garmin activity linked to the run, None for a tick by hand.
+    """
+
+    half: str
+    completed_at: datetime.datetime | None
+    activity: CompletionActivityOut | None
+
+
+class TrainingWorkoutOut(BaseModel):
+    """The latest workout started for a gym training."""
+
+    id: int
+    routine_name: str
+    finished: bool
+
+
 class PlanTrainingOut(BaseModel):
     """One training of a week, with its targets and its completion."""
 
@@ -371,6 +398,8 @@ class PlanTrainingOut(BaseModel):
     target_duration_sec: int | None
     segments: List[PlanSegmentOut]
     completion: CompletionOut | None
+    halves: List[TrainingHalfOut] = Field(description="The run and the upper body of a cross-training; else empty")
+    workout: TrainingWorkoutOut | None
 
 
 class WeekRunningOut(BaseModel):
@@ -414,7 +443,177 @@ class PlanOut(BaseModel):
 
 
 class CompleteTrainingIn(BaseModel):
-    """Body of a completion: a Garmin activity and an RPE for a run, nothing for a tick item."""
+    """Body of a completion: a Garmin activity and an RPE for a run, at most an RPE for a gym session."""
 
     activity_id: str | None = None
     rpe: int | None = Field(default=None, ge=1, le=10)
+
+
+class CompleteHalfIn(BaseModel):
+    """Body of a half: a Garmin activity for the run, an RPE when the half completes the cross-training."""
+
+    activity_id: str | None = None
+    rpe: int | None = Field(default=None, ge=1, le=10)
+
+
+class RoutineSetOut(BaseModel):
+    """The current target of one set; ``target_amount`` is repetitions or seconds."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    set_number: int
+    target_amount: int
+    target_weight_kg: float | None
+
+
+class ExerciseOut(BaseModel):
+    """One exercise."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    measure: MeasureType
+    load: LoadType
+    per_dumbbell: bool
+    one_sided: bool
+
+
+class RoutineExerciseOut(BaseModel):
+    """One exercise of a routine, with its targets."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    position: int
+    exercise: ExerciseOut
+    rest_sec: int
+    sets: List[RoutineSetOut]
+
+
+class RoutineOut(BaseModel):
+    """One routine; ``training_type`` is the plan training its workouts complete."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    training_type: TrainingType | None
+    exercises: List[RoutineExerciseOut]
+
+
+class RoutineTargetIn(BaseModel):
+    """A new target for one set."""
+
+    target_amount: int = Field(gt=0, le=MAX_SET_AMOUNT)
+    target_weight_kg: float | None = Field(default=None, ge=-MAX_WEIGHT_KG, le=MAX_WEIGHT_KG)
+
+
+class StartWorkoutIn(BaseModel):
+    """The routine to start, and the plan training it counts for when the current week's is not meant."""
+
+    routine_id: int
+    training_id: int | None = None
+
+
+class SaveSetIn(BaseModel):
+    """The numbers of one set. A field left out keeps its value; null clears it."""
+
+    amount: int | None = Field(default=None, ge=0, le=MAX_SET_AMOUNT)
+    weight_kg: float | None = Field(default=None, ge=-MAX_WEIGHT_KG, le=MAX_WEIGHT_KG)
+
+
+class SaveNoteIn(BaseModel):
+    """The note of one exercise; null or an empty text removes it."""
+
+    note: str | None = Field(max_length=200)
+
+
+class FinishWorkoutIn(BaseModel):
+    """The RPE, when finishing completes a plan training."""
+
+    rpe: int | None = Field(default=None, ge=1, le=10)
+
+
+class SetResultOut(BaseModel):
+    """What was done in one set."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    set_number: int
+    side: SideType
+    amount: int | None
+    weight_kg: float | None
+
+
+class WorkoutSetOut(SetResultOut):
+    """One set of a workout, with its target."""
+
+    id: int
+    target_amount: int
+    target_weight_kg: float | None
+
+
+class WorkoutExerciseOut(BaseModel):
+    """One exercise of a workout, with the results of the last finished workout that had it."""
+
+    id: int
+    position: int
+    exercise: ExerciseOut
+    rest_sec: int
+    note: str | None
+    sets: List[WorkoutSetOut]
+    last_date: datetime.datetime | None
+    last_note: str | None
+    last_sets: List[SetResultOut]
+
+
+class WorkoutSummaryOut(BaseModel):
+    """One workout in a list; ``sets_done`` counts the sets with every number entered. Times are UTC."""
+
+    id: int
+    routine_name: str
+    training_id: int | None
+    started_at: datetime.datetime
+    finished_at: datetime.datetime | None
+    sets_done: int
+    set_count: int
+
+
+class WorkoutOut(WorkoutSummaryOut):
+    """One workout. ``asks_rpe`` is True when finishing it completes a plan training."""
+
+    body_weight_kg: float | None
+    asks_rpe: bool
+    exercises: List[WorkoutExerciseOut]
+
+
+class FinishedWorkoutOut(BaseModel):
+    """A finished workout, and how many targets of the routine it raised."""
+
+    workout: WorkoutOut
+    targets_raised: int
+
+
+class ExerciseSessionOut(BaseModel):
+    """One exercise in one finished workout.
+
+    ``volume`` is the sum over its sets of repetitions or seconds times weight
+    (body weight minus assistance for an assisted exercise), or of the
+    repetitions or seconds alone for a bodyweight exercise. It is None when the
+    body weight of an assisted exercise is not known.
+    """
+
+    workout_id: int
+    started_at: datetime.datetime
+    volume: float | None
+    best_weight_kg: float | None
+    note: str | None
+    sets: List[SetResultOut]
+
+
+class ExerciseHistoryOut(BaseModel):
+    """The finished workouts of one exercise, oldest first."""
+
+    exercise: ExerciseOut
+    sessions: List[ExerciseSessionOut]
