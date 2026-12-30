@@ -11,8 +11,9 @@
 The file format is described in ``kishin_trails/routine_file.py``. Routines are
 personal data: keep the file outside the repositories.
 
-Workouts raise the targets stored in the database. To change a routine and keep
-those targets, export it, edit the file and import it with ``--replace``.
+Finishing a workout makes its results the targets stored in the database. To
+change a routine and keep those targets, export it, edit the file and import it
+with ``--replace``.
 """
 
 from __future__ import annotations

@@ -16,6 +16,7 @@ from sqlalchemy import Connection, MetaData, Table, create_engine, func, inspect
 
 from kishin_trails import database
 from kishin_trails.cache import initDb as initCacheDb
+from kishin_trails.exercise_groups import ExerciseGroup
 from kishin_trails.models import POI, ExploredTile, NoiseCache, PostProcessingPoI, Tile
 from kishin_trails.training import Plan, TrainingCompletion
 from kishin_trails.workout import Routine, Workout
@@ -51,6 +52,7 @@ def stats() -> None:
             "plans": session.scalar(select(func.count()).select_from(Plan)),  # pylint: disable=not-callable
             "training completions": session.scalar(select(func.count()).select_from(TrainingCompletion)),  # pylint: disable=not-callable
             "routines": session.scalar(select(func.count()).select_from(Routine)),  # pylint: disable=not-callable
+            "exercise groups": session.scalar(select(func.count()).select_from(ExerciseGroup)),  # pylint: disable=not-callable
             "workouts": session.scalar(select(func.count()).select_from(Workout)),  # pylint: disable=not-callable
         }
 

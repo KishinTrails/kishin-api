@@ -540,6 +540,40 @@ class AddSetIn(BaseModel):
     workout_exercise_id: int
 
 
+class ReplaceExerciseIn(BaseModel):
+    """The exercise to do instead."""
+
+    exercise_id: int
+
+
+class SetTargetOut(BaseModel):
+    """The target proposed for one set."""
+
+    target_amount: int
+    target_weight_kg: float | None
+
+
+class AlternativeOut(BaseModel):
+    """An exercise that can take the place of another one, with the targets it would have.
+
+    ``original`` is True for the routine's own exercise, after a replacement.
+    ``last_date`` is the last finished workout with a result for it.
+    """
+
+    exercise: ExerciseOut
+    rest_sec: int
+    sets: List[SetTargetOut]
+    last_date: datetime.datetime | None
+    original: bool
+
+
+class AlternativesOut(BaseModel):
+    """What can replace an exercise, and the muscles its group targets."""
+
+    muscles: List[str]
+    alternatives: List[AlternativeOut]
+
+
 class SaveNoteIn(BaseModel):
     """The note of one exercise; null or an empty text removes it."""
 
@@ -573,13 +607,20 @@ class WorkoutSetOut(SetResultOut):
 
 
 class WorkoutExerciseOut(BaseModel):
-    """One exercise of a workout, with the results of the last finished workout that had it."""
+    """One exercise of a workout, with the results of the last finished workout that had it.
+
+    ``replaces`` is the name of the routine's exercise it was chosen instead of.
+    ``can_replace`` says whether an open workout has an exercise to put in its
+    place; it does not look at the numbers entered.
+    """
 
     id: int
     position: int
     exercise: ExerciseOut
     rest_sec: int
     note: str | None
+    replaces: str | None
+    can_replace: bool
     sets: List[WorkoutSetOut]
     last_date: datetime.datetime | None
     last_note: str | None
@@ -621,10 +662,10 @@ class WorkoutOut(WorkoutSummaryOut):
 
 
 class FinishedWorkoutOut(BaseModel):
-    """A finished workout, and how many targets of the routine it raised."""
+    """A finished workout, and how many targets of the routines it changed."""
 
     workout: WorkoutOut
-    targets_raised: int
+    targets_changed: int
 
 
 class ExerciseSessionOut(BaseModel):

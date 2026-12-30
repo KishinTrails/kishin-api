@@ -156,7 +156,7 @@ async def test_notes_and_last_results(authenticated_client: AsyncClient, routine
     assert note.status_code == 204
     await _enter(authenticated_client, squat["sets"][0], amount=10, weight_kg=42.5)
     finished = await _finish(authenticated_client, workout["id"])
-    assert finished["targets_raised"] == 1
+    assert finished["targets_changed"] == 1
 
     squat = (await _start(authenticated_client, routines[1]))["exercises"][0]
     assert squat["last_note"] == "Example note"
@@ -235,7 +235,7 @@ async def test_skip_a_set_and_undo(authenticated_client: AsyncClient, db_session
     assert db_session.query(SkippedSet).count() == 0
 
 
-async def test_skipped_set_keeps_its_target(authenticated_client: AsyncClient, routines):
+async def test_skipped_sets_are_left_out_of_the_next_targets(authenticated_client: AsyncClient, routines):
     workout = await _start(authenticated_client, routines[0])
     press, row = [item["sets"] for item in workout["exercises"][:2]]
     await _enter(authenticated_client, press[0], amount=11, weight_kg=20)
@@ -243,10 +243,10 @@ async def test_skipped_set_keeps_its_target(authenticated_client: AsyncClient, r
     await _enter(authenticated_client, row[0], amount=12, weight_kg=15)  # the left side only
     await _enter(authenticated_client, row[1], skipped=True)
     finished = await _finish(authenticated_client, workout["id"])
-    assert finished["targets_raised"] == 1
+    assert finished["targets_changed"] == 3
     exercises = (await authenticated_client.get("/api/workout/routines")).json()[0]["exercises"]
-    assert [item["target_amount"] for item in exercises[0]["sets"]] == [11, 8]
-    assert exercises[1]["sets"][0]["target_amount"] == 10
+    assert [item["target_amount"] for item in exercises[0]["sets"]] == [11, 11]
+    assert exercises[1]["sets"][0]["target_amount"] == 12
 
 
 async def test_add_a_set_to_this_workout_only(authenticated_client: AsyncClient, routines):
@@ -265,7 +265,7 @@ async def test_add_a_set_to_this_workout_only(authenticated_client: AsyncClient,
     assert [(item["set_number"], item["side"]) for item in await add(row)] == [(2, "LEFT"), (2, "RIGHT")]
     await _enter(authenticated_client, added[0], amount=20, weight_kg=30)
     finished = await _finish(authenticated_client, workout["id"])
-    assert finished["targets_raised"] == 0
+    assert finished["targets_changed"] == 2
     assert finished["workout"]["total_weight_kg"] == 1200
     assert finished["workout"]["set_count"] == 9
     exercises = (await authenticated_client.get("/api/workout/routines")).json()[0]["exercises"]
@@ -273,6 +273,7 @@ async def test_add_a_set_to_this_workout_only(authenticated_client: AsyncClient,
 
     again = await _start(authenticated_client, routines[0])
     assert len(again["exercises"][0]["sets"]) == 2
+    assert [item["target_amount"] for item in again["exercises"][0]["sets"]] == [20, 20]
     assert len(again["exercises"][0]["last_sets"]) == 3
 
 

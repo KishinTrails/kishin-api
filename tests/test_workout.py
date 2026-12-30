@@ -4,20 +4,19 @@ Tests for the progression rules in kishin_trails.workout.
 
 from __future__ import annotations
 
-import datetime
-
 import pytest
 
 from kishin_trails.workout import (
     Exercise,
-    Routine,
     RoutineExercise,
     RoutineSet,
     Workout,
+    WorkoutExercise,
+    WorkoutSet,
     oneRepMax,
-    raiseTargets,
+    resultTargets,
     setVolume,
-    startWorkout,
+    storeResults,
     weightProblem,
 )
 from kishin_trails.workout_types import LoadType, MeasureType, SideType
@@ -25,96 +24,91 @@ from kishin_trails.workout_types import LoadType, MeasureType, SideType
 BODY_WEIGHT = 70.0
 
 
-def _start(
-    session, load: LoadType, amount: int, weight: float | None, oneSided: bool = False, bodyWeight=BODY_WEIGHT
-) -> tuple[Routine, Workout]:
-    """A stored routine of one exercise with one set, and a workout of it."""
-    exercise = Exercise(name="Example", measure=MeasureType.REPS, load=load, one_sided=oneSided)
-    routine = Routine(
-        name="Example Routine",
-        exercises=[
-            RoutineExercise(
-                position=1,
-                exercise=exercise,
-                rest_sec=60,
-                sets=[RoutineSet(set_number=1, target_amount=amount, target_weight_kg=weight)],
-            )
+def _workout(load: LoadType, results: list, oneSided: bool = False, bodyWeight: float | None = BODY_WEIGHT) -> Workout:
+    """A workout of one exercise; one-sided results alternate left and right. ``"skip"`` is a skipped set."""
+    sides = (SideType.LEFT, SideType.RIGHT) if oneSided else (SideType.BOTH,)
+    sets = []
+    for index, result in enumerate(results):
+        workoutSet = WorkoutSet(
+            set_number=index // len(sides) + 1, side=sides[index % len(sides)], target_amount=10, target_weight_kg=20
+        )
+        if result == "skip":
+            workoutSet.setSkipped(True)
+        else:
+            workoutSet.amount, workoutSet.weight_kg = result
+        sets.append(workoutSet)
+    exercise = Exercise(id=1, name="Example", measure=MeasureType.REPS, load=load, one_sided=oneSided)
+    return Workout(
+        body_weight_kg=bodyWeight, exercises=[WorkoutExercise(exercise_id=1, exercise=exercise, sets=sets)]
+    )
+
+
+def _routineExercise(exerciseId: int, *targets) -> RoutineExercise:
+    return RoutineExercise(
+        exercise_id=exerciseId,
+        sets=[
+            RoutineSet(set_number=number, target_amount=amount, target_weight_kg=weight)
+            for number, (amount, weight) in enumerate(targets, start=1)
         ],
     )
-    session.add(routine)
-    session.flush()
-    workout = startWorkout(routine, datetime.datetime(2026, 1, 5, 18), bodyWeight, None)
-    session.add(workout)
-    session.commit()
-    return routine, workout
 
 
-def _target(routine: Routine) -> tuple[int, float | None]:
-    target = routine.exercises[0].sets[0]
-    return target.target_amount, target.target_weight_kg
+def _targets(item: RoutineExercise) -> list:
+    return [(target.target_amount, target.target_weight_kg) for target in item.sets]
 
 
 @pytest.mark.parametrize(
-    ("load", "target", "result", "expected"),
+    ("results", "expected"),
     [
-        (LoadType.WEIGHTED, (10, 20), (9, 22.5), (9, 22.5)),
-        (LoadType.WEIGHTED, (10, 20), (7, 22.5), (10, 20)),
-        (LoadType.WEIGHTED, (10, 20), (10, 20), (10, 20)),
-        (LoadType.WEIGHTED, (10, 20), (14, 15), (14, 15)),
-        (LoadType.WEIGHTED, (10, 20), (None, None), (10, 20)),
-        (LoadType.WEIGHTED, (10, 20), (12, None), (10, 20)),
-        (LoadType.WEIGHTED, (10, 20), (0, 50), (10, 20)),
-        # Body weight 70: 8 x 50 = 400 against 8 x 55 = 440, 7 x 60 = 420 and 6 x 60 = 360.
-        (LoadType.ASSISTED, (8, -20), (8, -15), (8, -15)),
-        (LoadType.ASSISTED, (8, -20), (7, -10), (7, -10)),
-        (LoadType.ASSISTED, (8, -20), (6, -10), (8, -20)),
-        (LoadType.ASSISTED, (8, -20), (8, 0), (8, 0)),
-        (LoadType.BODYWEIGHT, (45, None), (50, None), (50, None)),
-        (LoadType.BODYWEIGHT, (45, None), (45, None), (45, None)),
-        (LoadType.BODYWEIGHT, (45, None), (30, None), (45, None)),
+        ([(11, 20), (8, 25)], [(11, 20), (8, 25)]),
+        ([(8, 20), (10, 20)], [(8, 20), (10, 20)]),
+        (["skip", (9, 20), (None, None), (8, 20)], [(9, 20), (8, 20)]),
+        ([(12, None), (None, 20), (0, 50)], []),
     ],
 )
-def test_progression(db_session, load, target, result, expected):
-    routine, workout = _start(db_session, load, *target)
-    done = workout.exercises[0].sets[0]
-    done.amount, done.weight_kg = result
-    raised = raiseTargets(workout, routine)
-    assert _target(routine) == expected
-    assert raised == (expected != target)
-
-
-def test_assisted_without_body_weight_keeps_the_target(db_session):
-    routine, workout = _start(db_session, LoadType.ASSISTED, 8, -20, bodyWeight=None)
-    workout.exercises[0].sets[0].amount = 12
-    workout.exercises[0].sets[0].weight_kg = -10
-    assert raiseTargets(workout, routine) == 0
-    assert _target(routine) == (8, -20)
+def test_results_of_the_sets_done(results, expected):
+    assert resultTargets(_workout(LoadType.WEIGHTED, results).exercises[0]) == expected
 
 
 @pytest.mark.parametrize(
-    ("left", "right", "expected"),
+    ("load", "bodyWeight", "left", "right", "expected"),
     [
-        ((12, 20), (11, 20), (11, 20)),
-        ((12, 20), (9, 20), (10, 20)),
-        ((12, 20), (None, None), (10, 20)),
+        (LoadType.WEIGHTED, 70, (12, 20), (11, 20), [(11, 20)]),
+        (LoadType.WEIGHTED, 70, (7, 22.5), (12, 20), [(7, 22.5)]),
+        (LoadType.WEIGHTED, 70, (12, 20), "skip", [(12, 20)]),
+        # Body weight 70: 8 x 50 = 400 against 7 x 60 = 420.
+        (LoadType.ASSISTED, 70, (8, -20), (7, -10), [(8, -20)]),
+        (LoadType.ASSISTED, None, (7, -10), (8, -20), [(8, -20)]),
+        (LoadType.BODYWEIGHT, 70, (12, None), (9, None), [(9, None)]),
     ],
 )
-def test_one_sided_compares_the_lower_volume(db_session, left, right, expected):
-    routine, workout = _start(db_session, LoadType.WEIGHTED, 10, 20, oneSided=True)
-    sets = workout.exercises[0].sets
-    assert [item.side for item in sets] == [SideType.LEFT, SideType.RIGHT]
-    (sets[0].amount, sets[0].weight_kg), (sets[1].amount, sets[1].weight_kg) = left, right
-    raiseTargets(workout, routine)
-    assert _target(routine) == expected
+def test_the_weaker_side_counts(load, bodyWeight, left, right, expected):
+    workout = _workout(load, [left, right], oneSided=True, bodyWeight=bodyWeight)
+    assert resultTargets(workout.exercises[0]) == expected
 
 
-def test_a_target_raised_meanwhile_is_not_lowered(db_session):
-    routine, workout = _start(db_session, LoadType.WEIGHTED, 10, 20)
-    routine.exercises[0].sets[0].target_weight_kg = 30
-    workout.exercises[0].sets[0].amount = 10
-    workout.exercises[0].sets[0].weight_kg = 25
-    assert raiseTargets(workout, routine) == 0
-    assert _target(routine) == (10, 30)
+@pytest.mark.parametrize(
+    ("done", "expected"),
+    [
+        # As many sets as the routine, more, and fewer.
+        ([(9, 20), (8, 20), (7, 20)], [(9, 20), (8, 20), (7, 20)]),
+        ([(9, 20), (8, 20), (7, 20), (6, 20)], [(9, 20), (8, 20), (7, 20)]),
+        ([(9, 20), (8, 20)], [(9, 20), (8, 20), (8, 20)]),
+        ([(9, 20), "skip", (7, 20)], [(9, 20), (7, 20), (7, 20)]),
+        (["skip", "skip", "skip"], [(10, 20), (10, 20), (10, 20)]),
+    ],
+)
+def test_the_routine_keeps_its_number_of_sets(done, expected):
+    item = _routineExercise(1, (10, 20), (10, 20), (10, 20))
+    changed = storeResults(_workout(LoadType.WEIGHTED, done), [item])
+    assert _targets(item) == expected
+    assert changed == sum(target != (10, 20) for target in expected)
+
+
+def test_every_routine_with_the_exercise_gets_the_results():
+    items = [_routineExercise(1, (10, 20)), _routineExercise(1, (5, 30), (5, 30)), _routineExercise(2, (5, 30))]
+    assert storeResults(_workout(LoadType.WEIGHTED, [(9, 22.5)]), items) == 3
+    assert [_targets(item) for item in items] == [[(9, 22.5)], [(9, 22.5), (9, 22.5)], [(5, 30)]]
 
 
 def _exercise(load: LoadType, measure=MeasureType.REPS, perDumbbell: bool = False) -> Exercise:

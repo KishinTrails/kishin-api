@@ -3,9 +3,10 @@ Workout router: routines, workouts and the history of an exercise.
 
 Routines are imported from a local file with ``kishin routine import``; the
 routes only edit their targets. A workout is started from a routine, its numbers
-are saved one by one, sets can be skipped or added, and finishing it raises the routine's targets and
-completes the plan training it is linked to: leg day, or the upper-body half of
-a cross-training. At most one workout is open at a time.
+are saved one by one, sets can be skipped or added, and an exercise can be
+replaced with another one of its group. Finishing it makes the results the next
+targets and completes the plan training it is linked to: leg day, or the
+upper-body half of a cross-training. At most one workout is open at a time.
 """
 
 from __future__ import annotations
@@ -22,20 +23,25 @@ from sqlalchemy.orm import Session, selectinload
 
 from kishin_trails import health
 from kishin_trails.dependencies import requireLogin
+from kishin_trails.exercise_groups import alternatives, hasNumbers, replaceExercise
 from kishin_trails.plan import DbSession, OptionalHealth, activePlan, completeHalf, halfDone, utcNow
 from kishin_trails.schemas import (
     AddSetIn,
+    AlternativeOut,
+    AlternativesOut,
     ExerciseHistoryOut,
     ExerciseOut,
     ExerciseSessionOut,
     FinishedWorkoutOut,
     FinishWorkoutIn,
+    ReplaceExerciseIn,
     RoutineOut,
     RoutineSetOut,
     RoutineTargetIn,
     SaveNoteIn,
     SaveSetIn,
     SetResultOut,
+    SetTargetOut,
     StartWorkoutIn,
     WorkoutExerciseOut,
     WorkoutOut,
@@ -48,19 +54,20 @@ from kishin_trails.training_types import HalfType, TrainingType
 from kishin_trails.workout import (
     Exercise,
     Routine,
+    RoutineExercise,
     RoutineSet,
     Workout,
     WorkoutExercise,
     WorkoutSet,
     addSet,
+    isDone,
     oneRepMax,
-    raiseTargets,
     setVolume,
     startWorkout,
+    storeResults,
     totalWeight,
     weightProblem,
 )
-from kishin_trails.workout_types import LoadType
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +90,15 @@ def _getWorkout(session: Session, workoutId: int) -> Workout:
     if workout is None:
         raise _notFound("Workout")
     return workout
+
+
+def _getItem(session: Session, workoutExerciseId: int) -> WorkoutExercise:
+    """An exercise of a workout that is still open."""
+    item = session.get(WorkoutExercise, workoutExerciseId)
+    if item is None:
+        raise _notFound("Exercise")
+    _checkOpen(item.workout)
+    return item
 
 
 def _checkOpen(workout: Workout) -> None:
@@ -113,11 +129,6 @@ def _currentTraining(session: Session, trainingType: TrainingType) -> Training |
     )
 
 
-def _isDone(load: LoadType, workoutSet: WorkoutSet) -> bool:
-    """Whether every number of the set is entered."""
-    return workoutSet.amount is not None and (load is LoadType.BODYWEIGHT or workoutSet.weight_kg is not None)
-
-
 def _summary(workout: Workout) -> WorkoutSummaryOut:
     sets = [(item.exercise.load, workoutSet) for item in workout.exercises for workoutSet in item.sets]
     return WorkoutSummaryOut(
@@ -126,7 +137,7 @@ def _summary(workout: Workout) -> WorkoutSummaryOut:
         training_id=workout.training_id,
         started_at=workout.started_at,
         finished_at=workout.finished_at,
-        sets_done=sum(1 for load, workoutSet in sets if _isDone(load, workoutSet)),
+        sets_done=sum(1 for load, workoutSet in sets if isDone(load, workoutSet)),
         set_count=sum(1 for _, workoutSet in sets if not workoutSet.skipped),
         sets_skipped=sum(1 for _, workoutSet in sets if workoutSet.skipped),
         total_weight_kg=totalWeight(workout),
@@ -168,6 +179,8 @@ def _workoutOut(session: Session, workout: Workout) -> WorkoutOut:
                 exercise=ExerciseOut.model_validate(item.exercise),
                 rest_sec=item.rest_sec,
                 note=item.note,
+                replaces=item.replaced.exercise.name if item.replaced else None,
+                can_replace=workout.finished_at is None and bool(alternatives(session, item)[1]),
                 sets=[WorkoutSetOut.model_validate(workoutSet) for workoutSet in item.sets],
                 last_date=last.workout.started_at if last else None,
                 last_note=last.note if last else None,
@@ -228,7 +241,7 @@ def getExerciseHistory(exercise_id: int, session: DbSession) -> ExerciseHistoryO
     )
     sessions = []
     for item in items:
-        done = [workoutSet for workoutSet in item.sets if _isDone(exercise.load, workoutSet)]
+        done = [workoutSet for workoutSet in item.sets if isDone(exercise.load, workoutSet)]
         if not done:
             continue
         bodyWeight = item.workout.body_weight_kg
@@ -278,10 +291,7 @@ def saveSet(set_id: int, body: SaveSetIn, session: DbSession) -> WorkoutSet:
 )
 def postSet(body: AddSetIn, session: DbSession) -> list[WorkoutSet]:
     """Adds a set with the target of the last one, to this workout only. A one-sided exercise gets one per side."""
-    item = session.get(WorkoutExercise, body.workout_exercise_id)
-    if item is None:
-        raise _notFound("Exercise")
-    _checkOpen(item.workout)
+    item = _getItem(session, body.workout_exercise_id)
     if item.sets[-1].set_number >= MAX_SETS:
         raise _unprocessable(f"An exercise has at most {MAX_SETS} sets.")
     added = addSet(item)
@@ -294,12 +304,43 @@ def postSet(body: AddSetIn, session: DbSession) -> list[WorkoutSet]:
 )
 def saveNote(workout_exercise_id: int, body: SaveNoteIn, session: DbSession) -> None:
     """Stores the note; an empty one is removed."""
-    item = session.get(WorkoutExercise, workout_exercise_id)
-    if item is None:
-        raise _notFound("Exercise")
-    _checkOpen(item.workout)
+    item = _getItem(session, workout_exercise_id)
     item.note = (body.note or "").strip() or None
     session.commit()
+
+
+@router.get(
+    "/replacements/{workout_exercise_id}", summary="What can replace an exercise", response_model=AlternativesOut
+)
+def getReplacements(workout_exercise_id: int, session: DbSession) -> AlternativesOut:
+    """The other exercises of its group that are not in the workout, and the routine's own one when it was replaced."""
+    group, found = alternatives(session, _getItem(session, workout_exercise_id))
+    return AlternativesOut(
+        muscles=group.muscles if group is not None else [],
+        alternatives=[
+            AlternativeOut(
+                exercise=ExerciseOut.model_validate(item.exercise),
+                rest_sec=item.restSec,
+                sets=[SetTargetOut(target_amount=amount, target_weight_kg=weight) for amount, weight in item.targets],
+                last_date=item.lastDate,
+                original=item.original,
+            ) for item in found
+        ],
+    )
+
+
+@router.post("/replacements/{workout_exercise_id}", summary="Replace an exercise", response_model=WorkoutOut)
+def postReplacement(workout_exercise_id: int, body: ReplaceExerciseIn, session: DbSession) -> WorkoutOut:
+    """Puts another exercise in its place, in this workout only, while none of its numbers is entered."""
+    item = _getItem(session, workout_exercise_id)
+    if hasNumbers(item):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A number of this exercise is entered.")
+    chosen = next((other for other in alternatives(session, item)[1] if other.exercise.id == body.exercise_id), None)
+    if chosen is None:
+        raise _unprocessable("This exercise cannot replace it.")
+    replaceExercise(session, item, chosen)
+    session.commit()
+    return _workoutOut(session, item.workout)
 
 
 @router.get("", summary="Workouts, latest first", response_model=list[WorkoutSummaryOut])
@@ -366,7 +407,7 @@ def getWorkout(workout_id: int, session: DbSession) -> WorkoutOut:
 
 @router.post("/{workout_id}/finish", summary="Finish a workout", response_model=FinishedWorkoutOut)
 def finishWorkout(workout_id: int, body: FinishWorkoutIn, session: DbSession) -> FinishedWorkoutOut:
-    """Raises the routine's targets and completes the linked plan training.
+    """Makes the results the next targets, in every routine that has the exercise, and completes the plan training.
 
     A training already done keeps its completion. For a cross-training, the
     upper-body half is recorded, and the RPE is stored only when that half
@@ -374,11 +415,13 @@ def finishWorkout(workout_id: int, body: FinishWorkoutIn, session: DbSession) ->
     """
     workout = _getWorkout(session, workout_id)
     _checkOpen(workout)
-    if not any(_isDone(item.exercise.load, workoutSet) for item in workout.exercises for workoutSet in item.sets):
+    if not any(isDone(item.exercise.load, workoutSet) for item in workout.exercises for workoutSet in item.sets):
         raise _unprocessable("No set is entered. Delete the workout instead.")
 
-    routine = session.get(Routine, workout.routine_id) if workout.routine_id is not None else None
-    raised = raiseTargets(workout, routine) if routine is not None else 0
+    done = [item.exercise_id for item in workout.exercises]
+    changed = storeResults(
+        workout, session.scalars(select(RoutineExercise).where(RoutineExercise.exercise_id.in_(done)))
+    )
 
     training = session.get(Training, workout.training_id) if workout.training_id is not None else None
     if training is not None and training.completion is None:
@@ -389,11 +432,11 @@ def finishWorkout(workout_id: int, body: FinishWorkoutIn, session: DbSession) ->
 
     workout.finished_at = utcNow()
     session.commit()
-    return FinishedWorkoutOut(workout=_workoutOut(session, workout), targets_raised=raised)
+    return FinishedWorkoutOut(workout=_workoutOut(session, workout), targets_changed=changed)
 
 
 @router.delete("/{workout_id}", summary="Delete a workout", status_code=status.HTTP_204_NO_CONTENT)
 def deleteWorkout(workout_id: int, session: DbSession) -> None:
-    """Deletes the workout. Targets it raised and the training it completed stay as they are."""
+    """Deletes the workout. Targets it changed and the training it completed stay as they are."""
     session.delete(_getWorkout(session, workout_id))
     session.commit()

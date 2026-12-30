@@ -31,9 +31,9 @@ account.
 - **Training plans** - A plan imported from a JSON file, its weekly progression, and the
   completion of each training against a Garmin run
 - **Workouts** - Strength routines imported from a JSON file, the result of every set, sets
-  skipped or added during a workout, and targets raised by the results
+  skipped or added and exercises replaced during a workout; the results are the next targets
 - **`kishin` CLI** - The account's password, database maintenance, GPX import, cache population,
-  training plans, workout routines, health data queries, geo/noise debugging, and the server itself
+  training plans, workout routines, groups of exercises, health data queries, geo/noise debugging, and the server itself
 
 ## API routes
 
@@ -49,7 +49,7 @@ Every API route is under `/api`. Every other path is a page of the web app when
 | `/api/noise` | Perlin noise values of a set of S2 cells |
 | `/api/athlete` | Activities, daily totals, one activity with its track and records, body measurements |
 | `/api/plan` | The active plan's progression; candidate runs and completion of a training, or of one half of a cross-training |
-| `/api/workout` | Routines and their targets, workouts and the numbers of each set, the weight lifted per workout, the history of an exercise |
+| `/api/workout` | Routines and their targets, workouts and the numbers of each set, the exercises that can replace another one, the weight lifted per workout, the history of an exercise |
 | `/withings` | A static page showing the code of Withings' OAuth redirect (health-sync's first sync) |
 
 Every `/api` route except `/api/` and `/api/auth/login` needs `Authorization: Bearer <token>`.
@@ -189,9 +189,20 @@ uv run kishin routine export <routine_id> > routine.json
 uv run kishin routine delete <routine_id>             # its workouts stay
 ```
 
-The file format is described in `kishin_trails/routine_file.py`. Finishing a workout raises the
-targets in the database, so to change a routine and keep them, export it, edit the file and import
-it with `--replace`. Keep the file out of the repository.
+The file format is described in `kishin_trails/routine_file.py`. Finishing a workout makes its
+results the targets in the database, so to change a routine and keep them, export it, edit the file
+and import it with `--replace`. Past workouts do not change. Keep the file out of the repository.
+
+### `kishin exercises` - Groups of Exercises
+
+```bash
+uv run kishin exercises import exercises.json         # replaces every stored group
+uv run kishin exercises list
+uv run kishin exercises export > exercises.json
+```
+
+During a workout, an exercise can be replaced with another one of its group. The file format is
+described in `kishin_trails/group_file.py`. Keep the file out of the repository.
 
 ### `kishin health` - Read the health-sync Database
 

@@ -1,5 +1,5 @@
 """
-SQLAlchemy models for strength workouts, and the rules that raise their targets.
+SQLAlchemy models for strength workouts, and the rules of their targets.
 
 An Exercise says how a movement is measured and loaded. A Routine is an ordered
 list of exercises, each with a rest time and its sets; it can name the training
@@ -7,8 +7,9 @@ type a workout completes. A Workout is one session of a routine. Starting it
 copies the routine's exercises and targets, so a later change of the routine
 leaves the workout as it was.
 
-``raiseTargets`` applies the progression: a set whose volume beats the target
-becomes the routine's next target.
+``storeResults`` applies the progression: what was done the last time is the next
+target. The groups of exercises that can replace each other are in
+``exercise_groups.py``.
 
 ``main.py`` and ``kishin db init`` register these tables on ``Base.metadata``.
 The enums are in ``workout_types.py``.
@@ -16,9 +17,11 @@ The enums are in ``workout_types.py``.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -38,8 +41,8 @@ from kishin_trails.workout_types import LoadType, MeasureType, SideType
 #: Longest note on an exercise of a workout.
 MAX_NOTE_LENGTH = 200
 
-#: Two volumes closer than this are equal: 0.1 kg steps are not exact in binary.
-VOLUME_TOLERANCE = 1e-6
+#: The target of one set: repetitions or seconds, and the weight as in RoutineSet.
+Target = tuple[int, float | None]
 
 #: Most repetitions of a set from which a one-repetition maximum is estimated.
 MAX_ONE_REP_AMOUNT = 12
@@ -201,6 +204,7 @@ class WorkoutExercise(Base):
         rest_sec: Rest after each set, in seconds.
         note: Short note by the player, or None.
         sets: Ordered sets; left before right for a one-sided exercise.
+        replaced: The routine's exercise this one was chosen instead of, or None.
     """
 
     __tablename__ = "workout_exercises"
@@ -220,6 +224,7 @@ class WorkoutExercise(Base):
         cascade="all, delete-orphan",
         order_by=lambda: [WorkoutSet.set_number, WorkoutSet.side],
     )
+    replaced: Mapped[ReplacedExercise | None] = relationship("ReplacedExercise", cascade="all, delete-orphan")
 
     __table_args__ = (UniqueConstraint("workout_id", "position", name="uix_workout_exercise_position"),)
 
@@ -230,8 +235,8 @@ class WorkoutSet(Base):
     Attributes:
         id: Primary key.
         workout_exercise_id: Parent exercise of the workout.
-        routine_set_id: The routine's set it was copied from; None for a set added during the workout, or
-            once the routine's set is deleted.
+        routine_set_id: The routine's set it was copied from; None for a set added during the workout, for
+            one of a replaced exercise, or once the routine's set is deleted.
         set_number: Order within the exercise (1-indexed).
         side: LEFT or RIGHT for a one-sided exercise, BOTH otherwise.
         target_amount: Target repetitions or seconds.
@@ -292,6 +297,28 @@ class SkippedSet(Base):
     workout_set_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("workout_sets.id", ondelete="CASCADE"), primary_key=True
     )
+
+
+class ReplacedExercise(Base):
+    """The routine's exercise that another one replaces in a workout, as it was when the workout started.
+
+    Attributes:
+        workout_exercise_id: The place in the workout.
+        exercise_id: The routine's exercise.
+        rest_sec: Its rest after each set, in seconds.
+        targets: Its targets, one ``[amount, weight]`` per set.
+    """
+
+    __tablename__ = "replaced_exercises"
+
+    workout_exercise_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("workout_exercises.id", ondelete="CASCADE"), primary_key=True
+    )
+    exercise_id: Mapped[int] = mapped_column(Integer, ForeignKey("exercises.id"), nullable=False, index=True)
+    rest_sec: Mapped[int] = mapped_column(Integer, nullable=False)
+    targets: Mapped[list[Target]] = mapped_column(JSON, nullable=False)
+
+    exercise: Mapped[Exercise] = relationship("Exercise")
 
 
 def weightProblem(load: LoadType, weightKg: float | None) -> str | None:
@@ -371,7 +398,7 @@ def totalWeight(workout: Workout) -> float:
     )
 
 
-def _sides(exercise: Exercise) -> tuple[SideType, ...]:
+def sidesOf(exercise: Exercise) -> tuple[SideType, ...]:
     """The sides on which each set of the exercise is entered."""
     return (SideType.LEFT, SideType.RIGHT) if exercise.one_sided else (SideType.BOTH,)
 
@@ -379,7 +406,7 @@ def _sides(exercise: Exercise) -> tuple[SideType, ...]:
 def addSet(item: WorkoutExercise) -> list[WorkoutSet]:
     """Adds a set after the last one of the exercise, with the same target.
 
-    It is not linked to the routine, so its result never changes a target.
+    The routine keeps its number of sets.
 
     Returns:
         The new set, one per side for a one-sided exercise.
@@ -391,7 +418,7 @@ def addSet(item: WorkoutExercise) -> list[WorkoutSet]:
             side=side,
             target_amount=last.target_amount,
             target_weight_kg=last.target_weight_kg,
-        ) for side in _sides(item.exercise)
+        ) for side in sidesOf(item.exercise)
     ]
     item.sets.extend(added)
     return added
@@ -419,46 +446,67 @@ def startWorkout(routine: Routine, startedAt: datetime, bodyWeightKg: float | No
                         side=side,
                         target_amount=target.target_amount,
                         target_weight_kg=target.target_weight_kg,
-                    ) for target in item.sets for side in _sides(item.exercise)
+                    ) for target in item.sets for side in sidesOf(item.exercise)
                 ],
             )
         )
     return workout
 
 
-def raiseTargets(workout: Workout, routine: Routine) -> int:
-    """Makes each set that beats the routine's target the next target.
+def isDone(load: LoadType, workoutSet: WorkoutSet) -> bool:
+    """Whether every number of the set is entered."""
+    return workoutSet.amount is not None and (load is LoadType.BODYWEIGHT or workoutSet.weight_kg is not None)
 
-    The comparison is with the routine's target as it is now, so a target raised
-    or edited since the workout started is never lowered here. For a one-sided
-    exercise the side with the lower volume is compared; a side without a result
-    leaves the target as it is.
+
+def resultTargets(item: WorkoutExercise) -> list[Target]:
+    """The results of an exercise, as targets for the next time.
+
+    Skipped sets, sets with a number missing and sets of 0 repetitions are left
+    out. For a one-sided exercise the side with the lower volume counts, or the
+    only side done.
 
     Returns:
-        The number of targets raised.
+        One target per set done, in order; empty when none was.
     """
-    targets = {target.id: target for item in routine.exercises for target in item.sets}
-    raised = 0
-    for item in workout.exercises:
-        done: dict[int, list[WorkoutSet]] = {}
-        for workoutSet in item.sets:
-            if workoutSet.routine_set_id is not None:
-                done.setdefault(workoutSet.routine_set_id, []).append(workoutSet)
+    done: dict[int, list[WorkoutSet]] = {}
+    for workoutSet in item.sets:
+        if isDone(item.exercise.load, workoutSet) and workoutSet.amount:
+            done.setdefault(workoutSet.set_number, []).append(workoutSet)
 
-        for routineSetId, sides in done.items():
-            target = targets.get(routineSetId)
-            if target is None:
-                continue
-            volumes = [setVolume(item.exercise, side.amount, side.weight_kg, workout.body_weight_kg) for side in sides]
-            known = [(volume, side) for volume, side in zip(volumes, sides) if volume is not None]
-            current = setVolume(
-                item.exercise, target.target_amount, target.target_weight_kg, workout.body_weight_kg
-            )
-            if len(known) != len(sides) or current is None:
-                continue
-            volume, weakest = min(known, key=lambda pair: pair[0])
-            if volume > current + VOLUME_TOLERANCE and weakest.amount:
-                target.target_amount = weakest.amount
-                target.target_weight_kg = weakest.weight_kg
-                raised += 1
-    return raised
+    def strength(workoutSet: WorkoutSet) -> tuple[float, float]:
+        # Without a body weight, assisted sets have no volume and are compared by their weight.
+        volume = setVolume(item.exercise, workoutSet.amount, workoutSet.weight_kg, item.workout.body_weight_kg)
+        return volume or 0, workoutSet.weight_kg or 0
+
+    weakest = [min(sides, key=strength) for _, sides in sorted(done.items())]
+    return [(workoutSet.amount or 0, workoutSet.weight_kg) for workoutSet in weakest]
+
+
+def fitTargets(targets: list[Target], count: int) -> list[Target]:
+    """The first ``count`` targets; when there are fewer, the last one is repeated."""
+    return [targets[min(index, len(targets) - 1)] for index in range(count)]
+
+
+def storeResults(workout: Workout, routineExercises: Iterable[RoutineExercise]) -> int:
+    """Makes the results of a workout the next targets, whether they are higher or lower.
+
+    The routine keeps its number of sets. An exercise without a result keeps its targets.
+
+    Args:
+        workout: The workout being finished.
+        routineExercises: The exercises of the routines to update; those not in the workout are left as they are.
+
+    Returns:
+        The number of targets that changed.
+    """
+    results = {item.exercise_id: resultTargets(item) for item in workout.exercises}
+    changed = 0
+    for routineExercise in routineExercises:
+        targets = results.get(routineExercise.exercise_id)
+        if not targets:
+            continue
+        for routineSet, target in zip(routineExercise.sets, fitTargets(targets, len(routineExercise.sets))):
+            if (routineSet.target_amount, routineSet.target_weight_kg) != target:
+                routineSet.target_amount, routineSet.target_weight_kg = target
+                changed += 1
+    return changed

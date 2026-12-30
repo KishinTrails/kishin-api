@@ -92,6 +92,25 @@ def test_delete_keeps_the_workouts(db_session, importFile):
     assert workout.exercises[0].sets[0].routine_set_id is None
 
 
+def test_replace_leaves_the_workouts(db_session, importFile):
+    importFile(lowerRoutine())
+    workout = startWorkout(db_session.query(Routine).one(), datetime.datetime(2026, 1, 5), None, None)
+    workout.exercises[0].sets[0].amount, workout.exercises[0].sets[0].weight_kg = 9, 45
+    workout.finished_at = datetime.datetime(2026, 1, 5, 1)
+    db_session.add(workout)
+    db_session.commit()
+    changed = lowerRoutine()
+    changed["exercises"] = [
+        {"name": "Example Lunge", "load": "WEIGHTED", "rest_sec": 60, "sets": [{"reps": 8, "weight_kg": 10}]}
+    ]
+    assert importFile(changed, "--replace").exit_code == 0
+    db_session.expire_all()
+    done = db_session.query(Workout).one().exercises[0]
+    assert (done.exercise.name, done.rest_sec) == ("Example Squat", 120)
+    stored = done.sets[0]
+    assert (stored.target_amount, stored.target_weight_kg, stored.amount, stored.weight_kg) == (10, 40, 9, 45)
+
+
 def test_unknown_routine(db_session):
     for command in (["show", "42"], ["export", "42"], ["delete", "42", "--yes"]):
         assert _run(*command).exit_code == 1

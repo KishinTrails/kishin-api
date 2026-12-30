@@ -36,12 +36,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from kishin_trails.exercise_groups import GroupExercise
 from kishin_trails.training_types import STRENGTH_TYPES, TrainingType
 from kishin_trails.workout import (
     Exercise,
+    ReplacedExercise,
     Routine,
     RoutineExercise,
     RoutineSet,
+    Target,
     WorkoutExercise,
     weightProblem,
 )
@@ -134,19 +137,41 @@ class RoutineIn(BaseModel):
         return self
 
 
+def readJson(path: Path) -> object:
+    """Decodes a JSON file.
+
+    Raises:
+        RoutineFileError: when the file cannot be read or is not JSON.
+    """
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise RoutineFileError([f"cannot read {path}: {error.strerror}"]) from error
+    except json.JSONDecodeError as error:
+        raise RoutineFileError([f"{path} is not JSON: {error.msg} at line {error.lineno}"]) from error
+
+
+def checkData[Model: BaseModel](model: type[Model], data: object) -> Model:
+    """Checks decoded JSON.
+
+    Raises:
+        RoutineFileError: when it does not follow the format.
+    """
+    try:
+        return model.model_validate(data)
+    except ValidationError as error:
+        raise RoutineFileError(
+            [f"{'.'.join(str(part) for part in item['loc']) or '(file)'}: {item['msg']}" for item in error.errors()]
+        ) from error
+
+
 def readRoutineFile(path: Path) -> RoutineIn:
     """Reads and checks a routine file.
 
     Raises:
         RoutineFileError: when the file cannot be read, is not JSON, or does not follow the format.
     """
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as error:
-        raise RoutineFileError([f"cannot read {path}: {error.strerror}"]) from error
-    except json.JSONDecodeError as error:
-        raise RoutineFileError([f"{path} is not JSON: {error.msg} at line {error.lineno}"]) from error
-    return parseRoutine(data)
+    return parseRoutine(readJson(path))
 
 
 def parseRoutine(data: object) -> RoutineIn:
@@ -155,22 +180,44 @@ def parseRoutine(data: object) -> RoutineIn:
     Raises:
         RoutineFileError: when it does not follow the format.
     """
-    try:
-        return RoutineIn.model_validate(data)
-    except ValidationError as error:
-        raise RoutineFileError(
-            [f"{'.'.join(str(part) for part in item['loc']) or '(file)'}: {item['msg']}" for item in error.errors()]
-        ) from error
+    return checkData(RoutineIn, data)
 
 
 def deleteUnusedExercises(session: Session) -> None:
-    """Deletes the exercises that no routine and no workout uses."""
+    """Deletes the exercises that no routine, no group and no workout uses."""
     used = set(session.scalars(select(RoutineExercise.exercise_id)))
+    used |= set(session.scalars(select(GroupExercise.exercise_id)))
     used |= set(session.scalars(select(WorkoutExercise.exercise_id)))
+    used |= set(session.scalars(select(ReplacedExercise.exercise_id)))
     for exercise in session.scalars(select(Exercise)):
         if exercise.id not in used:
             session.delete(exercise)
     session.flush()
+
+
+def storeExercise(session: Session, item: ExerciseIn) -> Exercise:
+    """The exercise of that name, added when it is new.
+
+    Raises:
+        RoutineFileError: when it exists with other properties: the results already recorded are read with them.
+    """
+    wanted: dict[str, Any] = {
+        "measure": item.measure,
+        "load": item.load,
+        "per_dumbbell": item.per_dumbbell,
+        "one_sided": item.one_sided,
+    }
+    exercise = session.scalar(select(Exercise).where(Exercise.name == item.name))
+    if exercise is None:
+        exercise = Exercise(name=item.name, **wanted)
+        session.add(exercise)
+        return exercise
+    different = [name for name, value in wanted.items() if getattr(exercise, name) != value]
+    if different:
+        raise RoutineFileError(
+            [f"exercise {item.name!r} exists with another {', '.join(different)}; give this one another name"]
+        )
+    return exercise
 
 
 def storeRoutine(session: Session, routineIn: RoutineIn, replace: bool = False) -> Routine:
@@ -202,23 +249,11 @@ def storeRoutine(session: Session, routineIn: RoutineIn, replace: bool = False) 
 
     problems = []
     for position, item in enumerate(routineIn.exercises, start=1):
-        exercise = session.scalar(select(Exercise).where(Exercise.name == item.name))
-        wanted: dict[str, Any] = {
-            "measure": item.measure,
-            "load": item.load,
-            "per_dumbbell": item.per_dumbbell,
-            "one_sided": item.one_sided,
-        }
-        if exercise is None:
-            exercise = Exercise(name=item.name, **wanted)
-            session.add(exercise)
-        else:
-            different = [name for name, value in wanted.items() if getattr(exercise, name) != value]
-            if different:
-                problems.append(
-                    f"exercise {item.name!r} exists with another {', '.join(different)}; give this one another name"
-                )
-                continue
+        try:
+            exercise = storeExercise(session, item)
+        except RoutineFileError as error:
+            problems.extend(error.problems)
+            continue
         routine.exercises.append(
             RoutineExercise(
                 position=position,
@@ -236,24 +271,28 @@ def storeRoutine(session: Session, routineIn: RoutineIn, replace: bool = False) 
     return routine
 
 
+def exerciseData(exercise: Exercise, restSec: int, targets: list[Target]) -> dict[str, Any]:
+    """An exercise with its rest time and targets, in the file format."""
+    amountName = "reps" if exercise.measure is MeasureType.REPS else "seconds"
+    entry: dict[str, Any] = {"name": exercise.name, "load": exercise.load.value}
+    if exercise.per_dumbbell:
+        entry["per_dumbbell"] = True
+    if exercise.one_sided:
+        entry["one_sided"] = True
+    entry["rest_sec"] = restSec
+    entry["sets"] = [
+        {amountName: amount} | ({"weight_kg": weight} if weight is not None else {}) for amount, weight in targets
+    ]
+    return entry
+
+
 def routineData(routine: Routine) -> dict[str, Any]:
     """A stored routine with its current targets, in the file format."""
-    exercises = []
-    for item in routine.exercises:
-        exercise = item.exercise
-        amountName = "reps" if exercise.measure is MeasureType.REPS else "seconds"
-        entry: dict[str, Any] = {"name": exercise.name, "load": exercise.load.value}
-        if exercise.per_dumbbell:
-            entry["per_dumbbell"] = True
-        if exercise.one_sided:
-            entry["one_sided"] = True
-        entry["rest_sec"] = item.rest_sec
-        entry["sets"] = [
-            {amountName: target.target_amount}
-            | ({"weight_kg": target.target_weight_kg} if target.target_weight_kg is not None else {})
-            for target in item.sets
-        ]
-        exercises.append(entry)
+    exercises = [
+        exerciseData(
+            item.exercise, item.rest_sec, [(target.target_amount, target.target_weight_kg) for target in item.sets]
+        ) for item in routine.exercises
+    ]
     return {
         "name": routine.name,
         "completes": routine.training_type.value if routine.training_type is not None else None,

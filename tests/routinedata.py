@@ -29,6 +29,41 @@ def upperRoutine() -> dict:
     }
 
 
+def exerciseGroups() -> dict:
+    """Two groups, in the format of kishin_trails/group_file.py: presses, and pulls of the three kinds."""
+    return {
+        "groups": [
+            {
+                "name": "Example Presses",
+                "muscles": ["chest", "triceps"],
+                "exercises": [
+                    "Example Press",
+                    {
+                        "name": "Example Machine Press", "load": "WEIGHTED", "rest_sec": 75,
+                        "sets": [{"reps": 12, "weight_kg": 40}],
+                    },
+                ],
+            },
+            {
+                "name": "Example Pulls",
+                "muscles": ["back"],
+                "exercises": [
+                    "Example Pull-up",
+                    "Example Row",
+                    {
+                        "name": "Example Cable Row", "load": "WEIGHTED", "one_sided": True, "rest_sec": 60,
+                        "sets": [{"reps": 12, "weight_kg": 10}, {"reps": 10, "weight_kg": 12.5}],
+                    },
+                    {
+                        "name": "Example Chin-up", "load": "ASSISTED", "rest_sec": 120,
+                        "sets": [{"reps": 6, "weight_kg": -25}],
+                    },
+                ],
+            },
+        ]
+    }
+
+
 def lowerRoutine() -> dict:
     """Completes leg day: one weighted exercise."""
     return {
